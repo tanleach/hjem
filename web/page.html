@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · Hjem</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/sidebar.js" defer></script>
+  {{if eq .View "item-form"}}<script src="/item-types.js" defer></script>{{end}}
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/">
+        <svg class="brand-mark" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m3 11 9-7 9 7M6 10v10h12V10M10 20v-6h4v6"/>
+        </svg>
+        Hjem
+      </a>
+      <nav class="header-nav" aria-label="Main navigation">
+        <a href="/"{{if and (eq .View "timeline") (not .Item.ID)}} aria-current="page"{{end}}>Timeline</a>
+        <a href="/items"{{if eq .View "items"}} aria-current="page"{{end}}>Tracked items</a>
+        <a href="/quick-add"{{if eq .View "quick-add"}} aria-current="page"{{end}}>Quick add</a>
+      </nav>
+      <div class="header-actions">
+        <a class="button" href="/items/new">Add item</a>
+        <a class="button primary" href="/events/new{{if and (eq .View "timeline") .Item.ID (not .Item.Archived)}}?item={{.Item.ID}}{{end}}"><span aria-hidden="true">+</span> Log event</a>
+      </div>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar" aria-label="Tracked items">
+      <div class="sidebar-heading"><h2>Tracked items</h2><a href="/items">View all</a></div>
+      {{range .Groups}}
+        <details data-group="{{.Kind}}" open{{if .Favorites}} class="favorites"{{end}}>
+          <summary>{{if .Favorites}}Favorites{{else}}{{.Kind}}{{end}}</summary>
+          <ul>
+            {{range .Items}}
+              <li class="pinnable">
+                <a href="/items/{{.ID}}"{{if eq .ID $.Item.ID}} aria-current="page"{{end}}>{{.Name}}</a>
+                <form class="pin-form" method="post" action="/items/{{.ID}}/pin">
+                  <input type="hidden" name="return" value="{{$.PinReturn}}">
+                  {{template "pin-button" .}}
+                </form>
+              </li>
+            {{end}}
+          </ul>
+        </details>
+      {{else}}
+        <p class="muted">No active items yet.</p>
+      {{end}}
+    </aside>
+    <main>
+    <header class="page-heading">
+      {{if eq .View "timeline"}}
+        <p class="eyebrow">{{if .Item.ID}}{{.Item.Kind}}{{if .Item.Archived}} · Archived{{end}}{{else}}Household records{{end}}</p>
+      {{end}}
+      <h1>{{.Title}}</h1>
+    </header>
+    {{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
+
+    {{if eq .View "quick-add"}}
+      <section class="form-card" aria-labelledby="baby-heading">
+        <h2 id="baby-heading">Baby care</h2>
+        {{if .Groups}}
+          <form method="post" action="/events">
+            <label>Who are you logging for?
+              <select name="item" required>
+                <option value="">Choose a tracked item</option>
+                {{range .Groups}}{{if not .Favorites}}
+                  <optgroup label="{{.Kind}}">{{range .Items}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</optgroup>
+                {{end}}{{end}}
+              </select>
+            </label>
+            <label>Activity time (optional, {{.Zone}})
+              <input type="datetime-local" name="when" aria-describedby="quick-time-help">
+            </label>
+            <p id="quick-time-help">Leave blank to use the time you tap an activity.</p>
+            <div class="care-buttons">
+              {{range .Kinds}}<button name="kind" value="{{.}}" type="submit">{{.}}</button>{{end}}
+            </div>
+          </form>
+        {{end}}
+        <p>New here? <a href="/items/new">Add your baby as a tracked item</a> to start their own timeline.</p>
+      </section>
+    {{end}}
+
+    {{if eq .View "timeline"}}
+      {{if .Item.ID}}
+        {{with .Item.Notes}}<p class="notes">{{.}}</p>{{end}}
+        <div class="actions">
+          <a class="button" href="/items/{{.Item.ID}}/edit">Edit item</a>
+        </div>
+        {{if .RecentKinds}}
+          <section class="quick-log" aria-labelledby="quick-log-heading">
+            <h2 id="quick-log-heading">Quick log</h2>
+            <p class="muted">Tap a recent event type to log it now.</p>
+            <form class="actions" method="post" action="/events">
+              <input type="hidden" name="item" value="{{.Item.ID}}">
+              {{range .RecentKinds}}<button type="submit" name="kind" value="{{.}}">{{.}}</button>{{end}}
+            </form>
+          </section>
+        {{end}}
+        <section id="relationships" aria-labelledby="relationships-heading">
+          <h2 id="relationships-heading">Relationships</h2>
+          {{if .Relationships}}
+            <ul class="entries">
+              {{range .Relationships}}
+                <li class="entry-heading">
+                  <div>
+                    <a href="/items/{{.SourceID}}">{{.SourceName}}</a>{{if .SourceArchived}} (archived){{end}}
+                    <span>→ {{.Kind}} →</span>
+                    <a href="/items/{{.TargetID}}">{{.TargetName}}</a>{{if .TargetArchived}} (archived){{end}}
+                  </div>
+                  <form method="post" action="/items/{{$.Item.ID}}/relationships/{{.ID}}/delete">
+                    <button type="submit" aria-label="Remove relationship: {{.SourceName}} → {{.Kind}} → {{.TargetName}}">Remove</button>
+                  </form>
+                </li>
+              {{end}}
+            </ul>
+          {{else}}
+            <p class="muted">No relationships yet.</p>
+          {{end}}
+          {{if .Items}}
+            <details>
+              <summary>Add relationship</summary>
+              <p>Link {{.Item.Name}} to another item, for example “Lives in” → “House”.</p>
+              <form class="editor" method="post" action="/items/{{.Item.ID}}/relationships">
+                <label>Relationship type
+                  <input name="kind" list="relationship-types" maxlength="80" required>
+                </label>
+                <datalist id="relationship-types">
+                  <option value="Lives in"><option value="Part of"><option value="Stored in"><option value="Used by">
+                </datalist>
+                <label>Related item
+                  <select name="target" required>
+                    <option value="">Choose an item</option>
+                    {{range .Items}}<option value="{{.ID}}">{{.Name}} ({{.Kind}})</option>{{end}}
+                  </select>
+                </label>
+                <div><button type="submit">Save relationship</button></div>
+              </form>
+            </details>
+          {{else if not .Item.Archived}}
+            <p><a href="/items/new">Add another item</a> to create a relationship.</p>
+          {{end}}
+        </section>
+      {{end}}
+
+      <section aria-labelledby="events-heading">
+        <h2 id="events-heading">Events</h2>
+        <form class="filters" method="get">
+          <div class="filter-fields">
+            {{if not .Item.ID}}
+              <label>Tracked item
+                <select name="item">
+                  <option value="">All events</option>
+                  <option value="0" {{if eq .FilterItem "0"}}selected{{end}}>Household only</option>
+                  {{range .Items}}
+                    <option value="{{.ID}}" {{if eq (printf "%d" .ID) $.FilterItem}}selected{{end}}>{{.Name}}{{if .Archived}} (archived){{end}}</option>
+                  {{end}}
+                </select>
+              </label>
+            {{end}}
+            <label>Event type
+              <select name="kind">
+                <option value="">All types</option>
+                {{range .Kinds}}<option {{if eq . $.FilterKind}}selected{{end}}>{{.}}</option>{{end}}
+              </select>
+            </label>
+            <label>From <input type="date" name="from" value="{{.From}}"></label>
+            <label>Through <input type="date" name="through" value="{{.Through}}"></label>
+          </div>
+          <div class="actions">
+            <button type="submit">Filter</button>
+            <a href="{{if .Item.ID}}/items/{{.Item.ID}}{{else}}/{{end}}">Clear</a>
+          </div>
+        </form>
+        {{if .Events}}
+          <div class="ledger-scroll" role="region" aria-label="Event records" tabindex="0">
+          <table class="ledger-table">
+            <thead><tr><th scope="col">Date</th><th scope="col">Event{{if not .Item.ID}} / item{{end}}</th><th scope="col">Type</th><th scope="col">Action</th></tr></thead>
+            <tbody>
+            {{range .Events}}
+              <tr>
+                <td><time datetime="{{iso .OccurredAt}}">{{when .OccurredAt}}</time></td>
+                <td><strong>{{if .Title}}{{.Title}}{{else}}{{.Kind}}{{end}}</strong>
+                {{if not $.Item.ID}}
+                  <p class="muted event-item">{{if .ItemID.Valid}}<a href="/items/{{.ItemID.Int64}}">{{.ItemName}}</a>{{else}}Household{{end}}</p>
+                {{end}}
+                {{with .Reading}}<p><strong>Reading:</strong> {{.}}</p>{{end}}
+                {{with .Notes}}<p class="notes">{{.}}</p>{{end}}
+                </td>
+                <td>{{.Kind}}</td>
+                <td><a href="/events/{{.ID}}/edit" aria-label="Edit event: {{if .Title}}{{.Title}}{{else}}{{.Kind}}{{end}}">Edit</a></td>
+              </tr>
+            {{end}}
+            </tbody>
+          </table>
+          </div>
+        {{else if not .Error}}
+          <p class="empty">No events match this timeline yet.</p>
+        {{end}}
+        {{if or .Previous .Next}}
+          <nav class="actions" aria-label="Timeline pages">
+            {{with .Previous}}<a class="button" href="{{.}}">Newer events</a>{{end}}
+            {{with .Next}}<a class="button" href="{{.}}">Older events</a>{{end}}
+          </nav>
+        {{end}}
+      </section>
+
+      {{if .Item.ID}}
+        <details class="management">
+          <summary>Manage item</summary>
+          {{if .Item.Archived}}
+            <form method="post" action="/items/{{.Item.ID}}/archive">
+              <button name="action" value="restore">Restore item</button>
+            </form>
+          {{else}}
+            <form method="post" action="/items/{{.Item.ID}}/pin">
+              {{if .Item.Pinned}}
+                <button name="action" value="unpin">Unpin item</button>
+              {{else}}
+                <button name="action" value="pin">Pin item</button>
+              {{end}}
+            </form>
+            <p class="muted">Pinned items also appear under Favorites in the sidebar.</p>
+            <p>Archive this item to hide it from new events while keeping its history.</p>
+            <form method="post" action="/items/{{.Item.ID}}/archive">
+              <button name="action" value="archive">Archive item</button>
+            </form>
+          {{end}}
+          <form class="delete" method="post" action="/items/{{.Item.ID}}/delete">
+            <p>Only items with no linked events or relationships can be deleted.</p>
+            <label class="check"><input type="checkbox" name="confirm" value="yes" required> Permanently delete this item</label>
+            <button class="danger" type="submit">Delete item</button>
+          </form>
+        </details>
+      {{end}}
+    {{end}}
+
+    {{if eq .View "items"}}
+      {{if .Items}}
+        <ul class="entries item-list">
+          {{range .Items}}
+            <li class="pinnable">
+              <div>
+                <h2 class="item-name"><a href="/items/{{.ID}}">{{.Name}}</a></h2>
+                <p class="muted">{{.Kind}}{{if .Archived}} · Archived{{end}}</p>
+              </div>
+              {{if not .Archived}}
+                <form class="pin-form" method="post" action="/items/{{.ID}}/pin">
+                  <input type="hidden" name="return" value="{{$.PinReturn}}">
+                  {{template "pin-button" .}}
+                </form>
+              {{end}}
+            </li>
+          {{end}}
+        </ul>
+      {{else}}
+        <p class="empty">Add a person, vehicle, appliance, or anything else you want to track.</p>
+      {{end}}
+    {{end}}
+
+    {{if eq .View "item-form"}}
+      <form class="editor form-card" method="post" action="/items{{if .Item.ID}}/{{.Item.ID}}{{end}}">
+        <label>Name <input name="name" value="{{.Item.Name}}" maxlength="100" required></label>
+        <div id="item-type-field">
+          <label>Item type <input id="item-type" name="kind" value="{{.Item.Kind}}" list="item-types" maxlength="80" required></label>
+          <datalist id="item-types">
+            <option value="Person"><option value="Pet"><option value="Vehicle"><option value="House">
+            <option value="Roof"><option value="HVAC"><option value="Pool"><option value="Equipment">
+          </datalist>
+          <ul id="item-type-suggestions" aria-label="Matching item types" hidden></ul>
+        </div>
+        <label>Notes <textarea name="notes" maxlength="4000" rows="4">{{.Item.Notes}}</textarea></label>
+        <div class="actions">
+          <button type="submit" class="primary">Save item</button>
+          <a href="/items{{if .Item.ID}}/{{.Item.ID}}{{end}}">Cancel</a>
+        </div>
+      </form>
+    {{end}}
+
+    {{if eq .View "event-form"}}
+      <form class="editor form-card" method="post" action="/events{{if .Event.ID}}/{{.Event.ID}}{{end}}">
+        <label>Event type <input name="kind" value="{{.Event.Kind}}" maxlength="80" list="event-types" required></label>
+        <datalist id="event-types">
+          {{range .Kinds}}<option value="{{.}}">{{end}}
+        </datalist>
+        <label>Tracked item
+          <select class="tracked-item-picker" name="item" required>
+            {{if .ItemUnavailable}}<option value="" selected disabled>Choose an item</option>{{end}}
+            <option value="0"{{if and (not .ItemUnavailable) (not .ItemSelection)}} selected{{end}}>Household only</option>
+            {{range .Groups}}
+              <optgroup label="{{if .Favorites}}Favorites{{else}}{{.Kind}}{{end}}"{{if .Favorites}} class="picker-favorites"{{end}}>
+                {{$favorites := .Favorites}}
+                {{range .Items}}
+                  <option value="{{.ID}}"{{if and (not $favorites) (eq .ID $.ItemSelection)}} selected{{end}}>{{.Name}}</option>
+                {{end}}
+              </optgroup>
+            {{end}}
+            {{range .Items}}
+              {{if and .Archived (eq .ID $.Event.ItemID.Int64)}}
+                <option value="{{.ID}}"{{if eq .ID $.ItemSelection}} selected{{end}}>{{.Name}} (archived)</option>
+              {{end}}
+            {{end}}
+          </select>
+        </label>
+        <label>Date and time ({{.Zone}})
+          <input type="datetime-local" name="when" value="{{.When}}" {{if .Event.ID}}required{{end}}>
+          {{if not .Event.ID}}<small>Leave blank to log it now.</small>{{end}}
+        </label>
+        <label>Title <input name="title" value="{{.Event.Title}}" maxlength="160"></label>
+        <label>Reading <input name="reading" value="{{.Event.Reading}}" maxlength="100" placeholder="e.g. 42,100 mi"></label>
+        <label>Notes <textarea name="notes" maxlength="4000" rows="4">{{.Event.Notes}}</textarea></label>
+        <div class="actions">
+          <button class="primary" type="submit">Save event</button>
+          <a href="{{if and .ItemSelection (not .ItemUnavailable)}}/items/{{.ItemSelection}}{{else}}/{{end}}">Cancel</a>
+        </div>
+      </form>
+      {{if .Event.ID}}
+        <details class="management">
+          <summary>Delete event</summary>
+          <form class="delete" method="post" action="/events/{{.Event.ID}}/delete">
+            <label class="check"><input type="checkbox" name="confirm" value="yes" required> Permanently delete this event</label>
+            <button class="danger" type="submit">Delete event</button>
+          </form>
+        </details>
+      {{end}}
+    {{end}}
+    </main>
+  </div>
+  <div id="pin-menu" popover hidden>
+    <button type="button" autofocus></button>
+  </div>
+</body>
+</html>
+{{define "pin-button"}}
+  <button class="pin-button" type="submit" name="action" value="{{if .Pinned}}unpin{{else}}pin{{end}}"
+          aria-label="{{if .Pinned}}Unpin{{else}}Pin{{end}} {{.Name}}" title="{{if .Pinned}}Unpin item{{else}}Pin item{{end}}">
+    {{if .Pinned}}<span class="pin" aria-hidden="true">★</span>{{else}}<span aria-hidden="true">☆</span>{{end}}
+  </button>
+{{end}}

@@ -1,2 +1,104 @@
-# hjem
-Home and Life Tracker
+# Hjem
+
+Hjem is a private household event log for people, vehicles, appliances, and
+anything else you want to track. Log an oil change against a car, repeat a
+routine from a person's timeline, or record a power outage without linking it
+to an item.
+
+## Run with Docker Compose
+
+```sh
+docker compose up --build -d
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). The SQLite database
+lives in the Compose `data` volume, which persists across container restarts
+and ordinary `docker compose down`. Set these in a local `.env` as needed:
+
+```dotenv
+HJEM_PORT=8080
+HJEM_BIND=127.0.0.1
+HJEM_TZ=America/New_York
+```
+
+`HJEM_TZ` defaults to `UTC`. Hjem stores event times as UTC instants and uses
+the configured time zone for entry, display, and date filters.
+
+### Private access
+
+Hjem is single-user and has no built-in login. Compose defaults to the Docker
+host's loopback interface. For direct access from a trusted LAN, set `HJEM_BIND`
+to the Docker host's LAN IP, run `docker compose up -d`, and open that IP with
+`HJEM_PORT` from the other device. Anyone who can reach the port can use the log.
+
+Alternatively, keep the loopback binding and forward the port from a device
+with SSH access:
+
+```sh
+ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 user@docker-host
+```
+
+Then open `http://127.0.0.1:8080` on that device. For phone access without an SSH
+tunnel, put Hjem behind a private, access-controlled route such as an authenticated
+HTTPS proxy or a private VPN proxy. Keep unauthenticated access off shared
+networks and the public internet.
+
+## Using the log
+
+1. Open **Tracked items** and add a car, person, or other item. Give it any type.
+2. Open its timeline and choose **Log event**. Enter an event type and, if
+   useful, a past time, title, reading, or notes. A blank time means now.
+3. On the item's timeline, tap a **Quick log** button to record one of its recent
+   event types again with the current time.
+4. Use **Household only** for events that don't belong to a tracked item. Filter
+   the timeline by item, event type, or an inclusive date range.
+
+Items and events can be edited in the UI. Archiving an item keeps its history
+and prevents new events from being linked to it until it's restored. Permanent
+item deletion requires clearing its linked events and relationships first.
+
+To link two tracked items, open the first item's timeline and choose **Add
+relationship**. For example, open a person's timeline, choose **Lives in**, and
+select a house. The relationship appears on both timelines and can be removed
+from either. Existing relationships are kept when an item is archived.
+
+## Backup and restore
+
+Create a consistent SQLite snapshot while Hjem is running and copy it off the
+container. Use a new snapshot name each time. Keep snapshots private: they
+contain the household log.
+
+```sh
+docker compose exec hjem hjem backup /data/hjem-backup.db
+docker compose cp hjem:/data/hjem-backup.db ./hjem-backup.db
+chmod 600 ./hjem-backup.db
+```
+
+Restore into a **new Compose project** so the running installation and its
+volume are preserved. Use a new project name and an unused local port:
+
+```sh
+docker compose -p hjem-restore build
+docker compose -p hjem-restore run --rm --no-deps -T --entrypoint sh hjem \
+  -c 'tmp=$(mktemp /data/.restore.XXXXXX) && trap "rm -f \"$tmp\"" EXIT &&
+      cat > "$tmp" && ln "$tmp" /data/hjem.db' < ./hjem-backup.db
+HJEM_BIND=127.0.0.1 HJEM_PORT=8081 docker compose -p hjem-restore up -d
+```
+
+Open [http://127.0.0.1:8081](http://127.0.0.1:8081) and check that the expected
+items and events appear. If Docker has no room for a second project network,
+run `docker compose down` on the original project after copying the backup to
+free its network while keeping its volume. Don't copy a database file over a
+running instance.
+
+## Develop locally
+
+With Go 1.26 or newer:
+
+```sh
+go run .
+go test ./...
+```
+
+Outside Docker, `HJEM_ADDR` defaults to `127.0.0.1:8080`, and `HJEM_DB`
+defaults to `hjem.db` in the working directory.
