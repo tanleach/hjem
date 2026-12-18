@@ -45,7 +45,8 @@ networks and the public internet.
 
 ## Using the log
 
-1. Open **Tracked items** and add a car, person, or other item. Give it any type.
+1. Use **Add item** to add a car, person, or other item. Use **View all** in the
+   sidebar to browse tracked items.
 2. Open its timeline and choose **Log event**. Enter an event type and, if
    useful, a past time, title, reading, or notes. A blank time means now.
 3. On the item's timeline, tap a **Quick log** button to record one of its recent
@@ -61,6 +62,16 @@ To link two tracked items, open the first item's timeline and choose **Add
 relationship**. For example, open a person's timeline, choose **Lives in**, and
 select a house. The relationship appears on both timelines and can be removed
 from either. Existing relationships are kept when an item is archived.
+
+### Children
+
+Open **Children** and choose **Add a child**, or edit an existing person's item
+and change its type to **Child**. Changing the type keeps their timeline and
+past entries. Only active items with the **Child** type appear here.
+
+Choose a child and tap an activity to log it. Leave **Activity time** blank to
+use the current time. The **Today** panel shows the latest feed, diaper change,
+and sleep or wake entry, plus today's feed and diaper counts.
 
 ## Backup and restore
 

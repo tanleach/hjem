@@ -7,20 +7,19 @@
   <link rel="stylesheet" href="/style.css">
   <script src="/sidebar.js" defer></script>
   {{if eq .View "item-form"}}<script src="/item-types.js" defer></script>{{end}}
+  {{if eq .View "quick-add"}}<script src="/quick-add.js" defer></script>{{end}}
 </head>
 <body>
   <header class="site-header">
     <div class="header-inner">
-      <a class="brand" href="/">
+      <a class="brand" href="/" aria-label="Hjem home"{{if and (eq .View "timeline") (not .Item.ID)}} aria-current="page"{{end}}>
         <svg class="brand-mark" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
           <path d="m3 11 9-7 9 7M6 10v10h12V10M10 20v-6h4v6"/>
         </svg>
         Hjem
       </a>
       <nav class="header-nav" aria-label="Main navigation">
-        <a href="/"{{if and (eq .View "timeline") (not .Item.ID)}} aria-current="page"{{end}}>Timeline</a>
-        <a href="/items"{{if eq .View "items"}} aria-current="page"{{end}}>Tracked items</a>
-        <a href="/quick-add"{{if eq .View "quick-add"}} aria-current="page"{{end}}>Quick add</a>
+        <a href="/quick-add"{{if eq .View "quick-add"}} aria-current="page"{{end}}>Children</a>
       </nav>
       <div class="header-actions">
         <a class="button" href="/items/new">Add item</a>
@@ -30,7 +29,7 @@
   </header>
   <div class="layout">
     <aside class="sidebar" aria-label="Tracked items">
-      <div class="sidebar-heading"><h2>Tracked items</h2><a href="/items">View all</a></div>
+      <div class="sidebar-heading"><h2>Tracked items</h2><a href="/items"{{if eq .View "items"}} aria-current="page"{{end}}>View all</a></div>
       {{range .Groups}}
         <details data-group="{{.Kind}}" open{{if .Favorites}} class="favorites"{{end}}>
           <summary>{{if .Favorites}}Favorites{{else}}{{.Kind}}{{end}}</summary>
@@ -60,29 +59,66 @@
     {{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
 
     {{if eq .View "quick-add"}}
-      <section class="form-card" aria-labelledby="baby-heading">
-        <h2 id="baby-heading">Baby care</h2>
-        {{if .Groups}}
-          <form method="post" action="/events">
-            <label>Who are you logging for?
-              <select name="item" required>
-                <option value="">Choose a tracked item</option>
-                {{range .Groups}}{{if not .Favorites}}
-                  <optgroup label="{{.Kind}}">{{range .Items}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</optgroup>
-                {{end}}{{end}}
+      <div class="quick-add-layout">
+      <section class="form-card" aria-labelledby="care-heading">
+        <h2 id="care-heading">Log care</h2>
+        {{if .Event.ID}}
+          <p class="quick-confirmation" role="status">
+            Logged <strong>{{.Event.Kind}}</strong>{{with .Event.ItemName}} for {{.}}{{end}}
+            at <time datetime="{{iso .Event.OccurredAt}}">{{when .Event.OccurredAt}}</time>.
+            <a href="/events/{{.Event.ID}}/edit">Edit event</a>
+          </p>
+        {{end}}
+        {{if .Children}}
+          <form method="post" action="/quick-add">
+            <label>Child
+              <select id="quick-add-item" name="item" required>
+                <option value="">Choose a child</option>
+                {{range .Children}}<option value="{{.ID}}"{{if eq .ID $.ItemSelection}} selected{{end}}>{{.Name}}</option>{{end}}
               </select>
             </label>
             <label>Activity time (optional, {{.Zone}})
-              <input type="datetime-local" name="when" aria-describedby="quick-time-help">
+              <input type="datetime-local" name="when" value="{{.When}}" aria-describedby="quick-time-help">
             </label>
             <p id="quick-time-help">Leave blank to use the time you tap an activity.</p>
             <div class="care-buttons">
               {{range .Kinds}}<button name="kind" value="{{.}}" type="submit">{{.}}</button>{{end}}
             </div>
           </form>
+          <p><a href="/items/new?kind=child">Add another child</a></p>
+        {{else}}
+          <p><a href="/items/new?kind=child">Add a child</a> or <a href="/items">edit an existing person</a> and set their item type to <strong>Child</strong>.</p>
         {{end}}
-        <p>New here? <a href="/items/new">Add your baby as a tracked item</a> to start their own timeline.</p>
       </section>
+      {{if .Children}}
+        <section class="form-card" aria-labelledby="care-today-heading">
+          <h2 id="care-today-heading">Today <small>· {{.SummaryTime.Format "Jan 2"}}</small></h2>
+          {{range .Children}}
+            {{$summary := index $.CareSummaries .ID}}
+            <div data-care-summary="{{.ID}}"{{if ne .ID $.ItemSelection}} hidden{{end}}>
+              <p class="muted">{{.Name}}</p>
+              <dl class="care-summary">
+                <div>
+                  <dt>Last feed</dt>
+                  <dd>{{with $summary.Feeding}}<time datetime="{{iso .OccurredAt}}">{{when .OccurredAt}}</time> <small>({{ago $.SummaryTime .OccurredAt}})</small>{{else}}No feed logged{{end}}</dd>
+                  <dd class="muted">Feeds today: {{with $summary.Feeding}}{{.Today}}{{else}}0{{end}}</dd>
+                </div>
+                <div>
+                  <dt>Last diaper change</dt>
+                  <dd>{{with $summary.Diaper}}{{.Kind}} · <time datetime="{{iso .OccurredAt}}">{{when .OccurredAt}}</time> <small>({{ago $.SummaryTime .OccurredAt}})</small>{{else}}No diaper change logged{{end}}</dd>
+                  <dd class="muted">Diaper changes today: {{with $summary.Diaper}}{{.Today}}{{else}}0{{end}}</dd>
+                </div>
+                <div>
+                  <dt>Last sleep or wake</dt>
+                  <dd>{{with $summary.Sleep}}{{.Kind}} · <time datetime="{{iso .OccurredAt}}">{{when .OccurredAt}}</time> <small>({{ago $.SummaryTime .OccurredAt}})</small>{{else}}No sleep or wake logged{{end}}</dd>
+                </div>
+              </dl>
+            </div>
+          {{end}}
+          <p id="care-summary-prompt" class="muted">Choose a child to see their activity.</p>
+        </section>
+      {{end}}
+      </div>
     {{end}}
 
     {{if eq .View "timeline"}}
@@ -268,7 +304,7 @@
         <div id="item-type-field">
           <label>Item type <input id="item-type" name="kind" value="{{.Item.Kind}}" list="item-types" maxlength="80" required></label>
           <datalist id="item-types">
-            <option value="Person"><option value="Pet"><option value="Vehicle"><option value="House">
+            <option value="Person"><option value="Child"><option value="Pet"><option value="Vehicle"><option value="House">
             <option value="Roof"><option value="HVAC"><option value="Pool"><option value="Equipment">
           </datalist>
           <ul id="item-type-suggestions" aria-label="Matching item types" hidden></ul>

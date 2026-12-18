@@ -1,13 +1,171 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestQuickAddRepeatLogging(t *testing.T) {
+	ctx := context.Background()
+	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	id, err := db.saveItem(ctx, item{Name: "Sam", Kind: "child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	itemID := strconv.FormatInt(id, 10)
+	if _, err := db.saveItem(ctx, item{Name: "Alex", Kind: "Child"}); err != nil {
+		t.Fatal(err)
+	}
+	adultID, err := db.saveItem(ctx, item{Name: "Parent", Kind: "Person"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newApp(db, time.UTC).routes()
+
+	req := httptest.NewRequest(http.MethodPost, "/quick-add", strings.NewReader(
+		url.Values{"item": {strconv.FormatInt(adultID, 10)}, "kind": {"Feeding"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rejected := httptest.NewRecorder()
+	handler.ServeHTTP(rejected, req)
+	if rejected.Code != http.StatusConflict || strings.Contains(rejected.Body.String(), ">Parent</option>") {
+		t.Fatalf("Children must exclude other item types even on direct submission: %s", rejected.Body)
+	}
+
+	var remembered *http.Cookie
+	for _, tc := range []struct{ kind, when string }{
+		{"Feeding", "2026-12-18T09:30"},
+		{"Wet diaper", ""},
+	} {
+		form := url.Values{"item": {itemID}, "kind": {tc.kind}, "when": {tc.when}}
+		req := httptest.NewRequest(http.MethodPost, "/quick-add", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		post := httptest.NewRecorder()
+		started := time.Now().Unix()
+		handler.ServeHTTP(post, req)
+		location := post.Header().Get("Location")
+		if post.Code != http.StatusSeeOther || !strings.HasPrefix(location, "/quick-add?saved=") {
+			t.Fatalf("quick add: status %d, location %q", post.Code, location)
+		}
+		cookies := post.Result().Cookies()
+		if len(cookies) != 1 || cookies[0].Value != itemID || cookies[0].MaxAge <= 0 {
+			t.Fatalf("expected persistent selected item cookie, got %v", cookies)
+		}
+		remembered = cookies[0]
+		eventID, err := strconv.ParseInt(strings.TrimPrefix(location, "/quick-add?saved="), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := db.getEvent(ctx, eventID)
+		if err != nil || saved.Kind != tc.kind || saved.ItemID.Int64 != id {
+			t.Fatalf("unexpected event: %+v, %v", saved, err)
+		}
+		if tc.when == "" {
+			if saved.OccurredAt < started || saved.OccurredAt > time.Now().Unix() {
+				t.Fatalf("default timestamp was not the submission time: %d", saved.OccurredAt)
+			}
+		} else if want, _ := time.Parse(localTime, tc.when); saved.OccurredAt != want.Unix() {
+			t.Fatalf("timestamp %d, want %d", saved.OccurredAt, want.Unix())
+		}
+
+		req = httptest.NewRequest(http.MethodGet, location, nil)
+		req.AddCookie(remembered)
+		get := httptest.NewRecorder()
+		handler.ServeHTTP(get, req)
+		body := get.Body.String()
+		if get.Code != http.StatusOK ||
+			!strings.Contains(body, `value="`+itemID+`" selected`) ||
+			!strings.Contains(body, "Logged <strong>"+tc.kind+"</strong> for Sam") ||
+			!strings.Contains(body, time.Unix(saved.OccurredAt, 0).UTC().Format(time.RFC3339)) ||
+			!strings.Contains(body, `name="when" value=""`) ||
+			!strings.Contains(body, `data-care-summary="`+itemID+`">`) {
+			t.Fatalf("missing confirmation, selection, or reset timestamp: %s", body)
+		}
+		if tc.when == "" && (!strings.Contains(body, "Diaper changes today:") || !strings.Contains(body, "Wet diaper · <time") || !strings.Contains(body, "just now")) {
+			t.Fatalf("latest diaper change missing from today's summary: %s", body)
+		}
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/quick-add", nil)
+	req.AddCookie(remembered)
+	get := httptest.NewRecorder()
+	handler.ServeHTTP(get, req)
+	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), `value="`+itemID+`" selected`) {
+		t.Fatal("quick add did not remember the selection on a fresh visit")
+	}
+}
+
+func TestCareSummaryUsesActivityTime(t *testing.T) {
+	ctx := context.Background()
+	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	child, err := db.saveItem(ctx, item{Name: "Sam", Kind: "Child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := db.saveItem(ctx, item{Name: "Alex", Kind: "Child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Midnight in the app's time zone rather than midnight UTC.
+	loc := time.FixedZone("Local", -5*60*60)
+	midnight := time.Date(2026, time.December, 18, 0, 0, 0, 0, loc).Unix()
+	now := midnight + 3600
+	for _, entry := range []struct {
+		itemID, offset int64
+		kind           string
+	}{
+		{child, 900, "Feeding"},
+		{child, -1, "Feeding"}, // Added later, but occurred yesterday.
+		{child, 0, "feeding"},
+		{child, 3601, "Feeding"}, // Future entry.
+		{child, 300, "Wet diaper"},
+		{child, 600, "Dirty diaper"},
+		{child, 1200, "Sleep started"},
+		{child, 1200, "Woke up"}, // Same recorded time; newest entry wins.
+		{other, 1800, "Feeding"},
+	} {
+		_, err := db.saveEvent(ctx, event{
+			ItemID: sql.NullInt64{Int64: entry.itemID, Valid: true},
+			Kind:   entry.kind, OccurredAt: midnight + entry.offset,
+		}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	summaries, err := db.careSummaries(ctx, midnight, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := summaries[child]
+	if summary.Feeding == nil || summary.Feeding.Today != 2 || summary.Feeding.OccurredAt != midnight+900 {
+		t.Fatalf("unexpected feeding summary: %+v", summary.Feeding)
+	}
+	if summary.Diaper == nil || summary.Diaper.Today != 2 || summary.Diaper.Kind != "Dirty diaper" {
+		t.Fatalf("unexpected diaper summary: %+v", summary.Diaper)
+	}
+	if summary.Sleep == nil || summary.Sleep.Kind != "Woke up" {
+		t.Fatalf("unexpected sleep summary: %+v", summary.Sleep)
+	}
+	if summary := summaries[other]; summary.Feeding == nil || summary.Feeding.Today != 1 || summary.Diaper != nil {
+		t.Fatalf("unexpected summary for second child: %+v", summary)
+	}
+}
 
 func TestLANItemForm(t *testing.T) {
 	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))

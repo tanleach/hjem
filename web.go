@@ -20,10 +20,11 @@ import (
 	"unicode/utf8"
 )
 
-//go:embed web/page.html web/style.css web/item-types.js web/sidebar.js
+//go:embed web/page.html web/style.css web/item-types.js web/sidebar.js web/quick-add.js
 var assets embed.FS
 
 const localTime = "2006-01-02T15:04"
+const quickAddItemCookie = "hjem_quick_add_item"
 
 type app struct {
 	db       *store
@@ -35,6 +36,7 @@ type page struct {
 	View, Title, Error, Zone string
 	Item                     item
 	Items                    []item
+	Children                 []item
 	Groups                   []itemGroup
 	Relationships            []relationship
 	Event                    event
@@ -47,6 +49,8 @@ type page struct {
 	From, Through            string
 	Previous, Next           string
 	PinReturn                string
+	CareSummaries            map[int64]careSummary
+	SummaryTime              time.Time
 }
 
 type itemGroup struct {
@@ -90,6 +94,7 @@ func newApp(db *store, location *time.Location) *app {
 			return time.Unix(epoch, 0).In(location).Format("Jan 2, 2006, 3:04 PM MST")
 		},
 		"iso": func(epoch int64) string { return time.Unix(epoch, 0).UTC().Format(time.RFC3339) },
+		"ago": activityAgo,
 	})
 	return &app{db: db, location: location, template: template.Must(tmpl.ParseFS(assets, "web/page.html"))}
 }
@@ -97,12 +102,8 @@ func newApp(db *store, location *time.Location) *app {
 func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", a.timeline)
-	mux.HandleFunc("GET /quick-add", func(w http.ResponseWriter, r *http.Request) {
-		a.render(w, r, http.StatusOK, page{
-			View: "quick-add", Title: "Quick add",
-			Kinds: []string{"Feeding", "Wet diaper", "Dirty diaper", "Sleep started", "Woke up", "Bath"},
-		})
-	})
+	mux.HandleFunc("GET /quick-add", a.quickAdd)
+	mux.HandleFunc("POST /quick-add", a.saveEvent)
 	mux.HandleFunc("GET /items", a.items)
 	mux.HandleFunc("GET /items/new", a.itemForm)
 	mux.HandleFunc("POST /items", a.saveItem)
@@ -135,6 +136,9 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /sidebar.js", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, assets, "web/sidebar.js")
 	})
+	mux.HandleFunc("GET /quick-add.js", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, assets, "web/quick-add.js")
+	})
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -157,6 +161,23 @@ func (a *app) render(w http.ResponseWriter, r *http.Request, status int, data pa
 		}
 	}
 	data.Groups = groupItems(items)
+	if data.View == "quick-add" {
+		for _, value := range items {
+			if !value.Archived && strings.EqualFold(value.Kind, childItemKind) {
+				data.Children = append(data.Children, value)
+			}
+		}
+		isChild := func(value item) bool { return value.ID == data.ItemSelection }
+		if !slices.ContainsFunc(data.Children, isChild) {
+			data.ItemSelection = 0
+			if len(data.Children) == 1 {
+				data.ItemSelection = data.Children[0].ID
+			}
+		}
+		if !slices.ContainsFunc(data.Children, func(value item) bool { return value.ID == data.Event.ItemID.Int64 }) {
+			data.Event = event{}
+		}
+	}
 	var output bytes.Buffer
 	data.Zone = a.location.String()
 	if r.Method == http.MethodGet {
@@ -346,6 +367,8 @@ func (a *app) itemForm(w http.ResponseWriter, r *http.Request) {
 		}
 		data.Item = value
 		data.Title = "Edit item"
+	} else if r.URL.Query().Get("kind") == "child" {
+		data.Item.Kind = childItemKind
 	}
 	a.render(w, r, http.StatusOK, data)
 }
@@ -548,12 +571,63 @@ func (a *app) renderEventForm(w http.ResponseWriter, r *http.Request, status int
 	a.render(w, r, status, data)
 }
 
+func (a *app) quickAdd(w http.ResponseWriter, r *http.Request) {
+	var data page
+	if cookie, err := r.Cookie(quickAddItemCookie); err == nil {
+		data.ItemSelection, _ = strconv.ParseInt(cookie.Value, 10, 64)
+	}
+	if id, err := strconv.ParseInt(r.URL.Query().Get("saved"), 10, 64); err == nil && id > 0 {
+		saved, err := a.db.getEvent(r.Context(), id)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			fail(w, err)
+			return
+		}
+		data.Event = saved
+	}
+	a.renderQuickAdd(w, r, http.StatusOK, data)
+}
+
+func (a *app) renderQuickAdd(w http.ResponseWriter, r *http.Request, status int, data page) {
+	data.View = "quick-add"
+	data.Title = "Children"
+	data.Kinds = []string{"Feeding", "Wet diaper", "Dirty diaper", "Sleep started", "Woke up", "Bath"}
+	now := time.Now().In(a.location)
+	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, a.location)
+	summaries, err := a.db.careSummaries(r.Context(), startOfDay.Unix(), now.Unix())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	data.CareSummaries = summaries
+	data.SummaryTime = now
+	a.render(w, r, status, data)
+}
+
+func activityAgo(now time.Time, epoch int64) string {
+	minutes := (now.Unix() - epoch) / 60
+	switch {
+	case minutes < 1:
+		return "just now"
+	case minutes < 60:
+		return fmt.Sprintf("%d min ago", minutes)
+	case minutes < 24*60:
+		return fmt.Sprintf("%d hr ago", minutes/60)
+	default:
+		return fmt.Sprintf("%d d ago", minutes/(24*60))
+	}
+}
+
 func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok || !parseForm(w, r) {
 		return
 	}
 	ctx := r.Context()
+	quickAdd := r.URL.Path == "/quick-add"
+	renderForm := a.renderEventForm
+	if quickAdd {
+		renderForm = a.renderQuickAdd
+	}
 	var previous event
 	title := "Log event"
 	if id != 0 {
@@ -571,9 +645,12 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 			Notes: field(r, "notes"), Reading: field(r, "reading")},
 	}
 	selection, err := strconv.ParseInt(field(r, "item"), 10, 64)
-	if err != nil || selection < 0 {
+	if err != nil || selection < 0 || (quickAdd && selection == 0) {
 		data.Error = "Choose a tracked item or Household only."
-		a.renderEventForm(w, r, http.StatusUnprocessableEntity, data)
+		if quickAdd {
+			data.Error = "Choose a child."
+		}
+		renderForm(w, r, http.StatusUnprocessableEntity, data)
 		return
 	}
 	data.ItemSelection = selection
@@ -587,22 +664,32 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 		when, err := time.ParseInLocation(localTime, data.When, a.location)
 		if err != nil || when.Format(localTime) != data.When || when.Year() < 1 {
 			data.Error = "Enter a valid local date and time."
-			a.renderEventForm(w, r, http.StatusUnprocessableEntity, data)
+			renderForm(w, r, http.StatusUnprocessableEntity, data)
 			return
 		}
 		draft.OccurredAt = when.Unix()
 	}
-	_, err = a.recordEvent(ctx, draft)
+	savedID, err := a.recordEvent(ctx, draft, quickAdd)
 	var invalid validationError
 	switch {
 	case errors.As(err, &invalid):
 		data.Error = invalid.Error()
-		a.renderEventForm(w, r, http.StatusUnprocessableEntity, data)
+		renderForm(w, r, http.StatusUnprocessableEntity, data)
+	case quickAdd && errors.Is(err, sql.ErrNoRows):
+		data.Error = "Choose an active item with the Child type."
+		renderForm(w, r, http.StatusConflict, data)
 	case isConstraint(err):
 		data.Error = "That item is archived or no longer exists. Choose an active item or Household only."
-		a.renderEventForm(w, r, http.StatusConflict, data)
+		renderForm(w, r, http.StatusConflict, data)
 	case err != nil:
 		fail(w, err)
+	case quickAdd:
+		http.SetCookie(w, &http.Cookie{
+			Name: quickAddItemCookie, Value: strconv.FormatInt(selection, 10), Path: "/quick-add",
+			MaxAge: 60 * 60 * 24 * 365, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+			Secure: r.TLS != nil,
+		})
+		http.Redirect(w, r, "/quick-add?saved="+strconv.FormatInt(savedID, 10), http.StatusSeeOther)
 	default:
 		http.Redirect(w, r, itemURL(selection), http.StatusSeeOther)
 	}
@@ -613,7 +700,7 @@ type validationError string
 func (err validationError) Error() string { return string(err) }
 
 // recordEvent is the validation and persistence path for an event draft.
-func (a *app) recordEvent(ctx context.Context, draft event) (int64, error) {
+func (a *app) recordEvent(ctx context.Context, draft event, childOnly bool) (int64, error) {
 	for _, input := range []struct {
 		label, text string
 		limit       int
@@ -628,7 +715,7 @@ func (a *app) recordEvent(ctx context.Context, draft event) (int64, error) {
 			return 0, err
 		}
 	}
-	return a.db.saveEvent(ctx, draft)
+	return a.db.saveEvent(ctx, draft, childOnly)
 }
 
 func (a *app) localTimestamp(epoch int64) string {

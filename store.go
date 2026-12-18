@@ -100,6 +100,7 @@ type eventFilter struct {
 }
 
 const pageSize = 50
+const childItemKind = "Child"
 
 func connect(path, mode string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
@@ -309,6 +310,63 @@ func (db *store) getEvent(ctx context.Context, id int64) (event, error) {
 	return scanEvent(db.QueryRowContext(ctx, selectEvent+` WHERE e.id = ?`, id))
 }
 
+type careActivity struct {
+	Kind       string
+	OccurredAt int64
+	Today      int
+}
+
+type careSummary struct {
+	Feeding, Diaper, Sleep *careActivity
+}
+
+func (db *store) careSummaries(ctx context.Context, startOfDay, now int64) (map[int64]careSummary, error) {
+	rows, err := db.QueryContext(ctx, `
+		WITH care_events AS (
+			SELECT e.id, e.item_id, e.kind, e.occurred_at,
+				CASE lower(e.kind)
+					WHEN 'feeding' THEN 'feeding'
+					WHEN 'wet diaper' THEN 'diaper'
+					WHEN 'dirty diaper' THEN 'diaper'
+					ELSE 'sleep'
+				END AS category
+			FROM events e JOIN items i ON i.id = e.item_id
+			WHERE i.archived = 0 AND i.kind = ? COLLATE NOCASE AND e.occurred_at <= ?
+				AND lower(e.kind) IN ('feeding', 'wet diaper', 'dirty diaper', 'sleep started', 'woke up')
+		), ranked AS (
+			SELECT item_id, category, kind, occurred_at,
+				SUM(occurred_at >= ?) OVER (PARTITION BY item_id, category) AS today,
+				ROW_NUMBER() OVER (PARTITION BY item_id, category ORDER BY occurred_at DESC, id DESC) AS position
+			FROM care_events
+		)
+		SELECT item_id, category, kind, occurred_at, today FROM ranked WHERE position = 1`, childItemKind, now, startOfDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	summaries := make(map[int64]careSummary)
+	for rows.Next() {
+		var itemID int64
+		var category string
+		var activity careActivity
+		if err := rows.Scan(&itemID, &category, &activity.Kind, &activity.OccurredAt, &activity.Today); err != nil {
+			return nil, err
+		}
+		summary := summaries[itemID]
+		switch category {
+		case "feeding":
+			summary.Feeding = &activity
+		case "diaper":
+			summary.Diaper = &activity
+		case "sleep":
+			summary.Sleep = &activity
+		}
+		summaries[itemID] = summary
+	}
+	return summaries, rows.Err()
+}
+
 func (db *store) events(ctx context.Context, filter eventFilter) ([]event, bool, error) {
 	var clauses []string
 	var args []any
@@ -386,11 +444,15 @@ func (db *store) eventKinds(ctx context.Context, itemID *int64) ([]string, error
 	return kinds, rows.Err()
 }
 
-func (db *store) saveEvent(ctx context.Context, value event) (int64, error) {
+func (db *store) saveEvent(ctx context.Context, value event, childOnly bool) (int64, error) {
 	if value.ID == 0 {
 		result, err := db.ExecContext(ctx, `INSERT INTO events(item_id, kind, occurred_at, title, notes, reading)
-			VALUES (?, ?, ?, ?, ?, ?)`, value.ItemID, value.Kind, value.OccurredAt, value.Title, value.Notes, value.Reading)
-		if err != nil {
+			SELECT ?, ?, ?, ?, ?, ?
+			WHERE NOT ? OR EXISTS (
+				SELECT 1 FROM items WHERE id = ? AND archived = 0 AND kind = ? COLLATE NOCASE
+			)`, value.ItemID, value.Kind, value.OccurredAt, value.Title, value.Notes, value.Reading,
+			childOnly, value.ItemID, childItemKind)
+		if err := changed(result, err); err != nil {
 			return 0, err
 		}
 		return result.LastInsertId()
