@@ -169,7 +169,8 @@ func TestCareViewsUseActivityTime(t *testing.T) {
 	if summary.Diaper == nil || summary.Diaper.Today != 2 || summary.Diaper.Kind != "Dirty diaper" {
 		t.Fatalf("unexpected diaper summary: %+v", summary.Diaper)
 	}
-	if summary.Sleep == nil || summary.Sleep.Kind != "Woke up" {
+	if summary.Sleep == nil || summary.Sleep.Asleep || summary.Sleep.Since != midnight+1200 ||
+		!summary.Sleep.PreviousDuration.Valid || summary.Sleep.PreviousDuration.Int64 != 0 {
 		t.Fatalf("unexpected sleep summary: %+v", summary.Sleep)
 	}
 	if summary := summaries[other]; summary.Feeding == nil || summary.Feeding.Today != 1 || summary.Diaper != nil {
@@ -191,6 +192,54 @@ func TestCareViewsUseActivityTime(t *testing.T) {
 	}
 	if got := history[other]; len(got) != 1 || got[0].OccurredAt != midnight+1800 {
 		t.Fatalf("unexpected recent care for second child: %+v", got)
+	}
+}
+
+func TestChildrenShowsSleepAndAwakeDurations(t *testing.T) {
+	ctx := context.Background()
+	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	child, err := db.saveItem(ctx, item{Name: "Sam", Kind: "Child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newApp(db, time.UTC).routes()
+	// These recorded times cross midnight, regardless of when they are entered.
+	midnight := time.Date(2024, time.January, 2, 0, 0, 0, 0, time.UTC)
+	for _, step := range []struct {
+		kind      string
+		offset    time.Duration
+		status    string
+		completed string
+	}{
+		{"Woke up", 5 * time.Minute, "Awake since", ""},
+		{"sleep started", -70 * time.Minute, "Awake since", "Last sleep: 1 hr 15 min"},
+		{"Sleep started", 23 * time.Minute, "Asleep since", "Last awake stretch: 18 min"},
+		{"Sleep started", 25 * time.Minute, "Asleep since", ""},
+	} {
+		_, err := db.saveEvent(ctx, event{
+			ItemID: sql.NullInt64{Int64: child, Valid: true},
+			Kind:   step.kind, OccurredAt: midnight.Add(step.offset).Unix(),
+		}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := httptest.NewRecorder()
+		handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/quick-add", nil))
+		body := page.Body.String()
+		if page.Code != http.StatusOK || !strings.Contains(body, step.status) {
+			t.Fatalf("after %s: wanted %q, got status %d: %s", step.kind, step.status, page.Code, body)
+		}
+		if step.completed != "" {
+			if !strings.Contains(body, step.completed) {
+				t.Fatalf("after %s: missing %q: %s", step.kind, step.completed, body)
+			}
+		} else if strings.Contains(body, "Last sleep:") || strings.Contains(body, "Last awake stretch:") {
+			t.Fatalf("after %s: unexpected completed duration: %s", step.kind, body)
+		}
 	}
 }
 

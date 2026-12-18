@@ -317,7 +317,15 @@ type careActivity struct {
 }
 
 type careSummary struct {
-	Feeding, Diaper, Sleep *careActivity
+	Feeding, Diaper *careActivity
+	Sleep           *careSleep
+}
+
+type careSleep struct {
+	Since            int64
+	Asleep           bool
+	Elapsed          int64
+	PreviousDuration sql.NullInt64
 }
 
 func (db *store) careSummaries(ctx context.Context, startOfDay, now int64) (map[int64]careSummary, error) {
@@ -336,10 +344,15 @@ func (db *store) careSummaries(ctx context.Context, startOfDay, now int64) (map[
 		), ranked AS (
 			SELECT item_id, category, kind, occurred_at,
 				SUM(occurred_at >= ?) OVER (PARTITION BY item_id, category) AS today,
-				ROW_NUMBER() OVER (PARTITION BY item_id, category ORDER BY occurred_at DESC, id DESC) AS position
+				ROW_NUMBER() OVER activity_order AS position,
+				CASE WHEN category = 'sleep' AND lower(kind) <> LEAD(lower(kind)) OVER activity_order
+					THEN occurred_at - LEAD(occurred_at) OVER activity_order
+				END AS previous_duration
 			FROM care_events
+			WINDOW activity_order AS (PARTITION BY item_id, category ORDER BY occurred_at DESC, id DESC)
 		)
-		SELECT item_id, category, kind, occurred_at, today FROM ranked WHERE position = 1`, childItemKind, now, startOfDay)
+		SELECT item_id, category, kind, occurred_at, today, previous_duration
+		FROM ranked WHERE position = 1`, childItemKind, now, startOfDay)
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +363,8 @@ func (db *store) careSummaries(ctx context.Context, startOfDay, now int64) (map[
 		var itemID int64
 		var category string
 		var activity careActivity
-		if err := rows.Scan(&itemID, &category, &activity.Kind, &activity.OccurredAt, &activity.Today); err != nil {
+		var previousDuration sql.NullInt64
+		if err := rows.Scan(&itemID, &category, &activity.Kind, &activity.OccurredAt, &activity.Today, &previousDuration); err != nil {
 			return nil, err
 		}
 		summary := summaries[itemID]
@@ -360,7 +374,10 @@ func (db *store) careSummaries(ctx context.Context, startOfDay, now int64) (map[
 		case "diaper":
 			summary.Diaper = &activity
 		case "sleep":
-			summary.Sleep = &activity
+			summary.Sleep = &careSleep{
+				Since: activity.OccurredAt, Asleep: strings.EqualFold(activity.Kind, "Sleep started"),
+				Elapsed: now - activity.OccurredAt, PreviousDuration: previousDuration,
+			}
 		}
 		summaries[itemID] = summary
 	}

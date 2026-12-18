@@ -109,8 +109,18 @@
                   <dd class="muted">Diaper changes today: {{with $summary.Diaper}}{{.Today}}{{else}}0{{end}}</dd>
                 </div>
                 <div>
-                  <dt>Last sleep or wake</dt>
-                  <dd>{{with $summary.Sleep}}{{.Kind}} · <time datetime="{{iso .OccurredAt}}">{{when .OccurredAt}}</time> <small>({{ago $.SummaryTime .OccurredAt}})</small>{{else}}No sleep or wake logged{{end}}</dd>
+                  <dt>Sleep</dt>
+                  {{with $summary.Sleep}}
+                    <dd>
+                      {{if .Asleep}}Asleep{{else}}Awake{{end}} since <time datetime="{{iso .Since}}">{{when .Since}}</time>
+                      · <span data-care-state-since="{{.Since}}">{{duration .Elapsed}}</span>
+                    </dd>
+                    {{if .PreviousDuration.Valid}}
+                      <dd class="muted">{{if .Asleep}}Last awake stretch{{else}}Last sleep{{end}}: {{duration .PreviousDuration.Int64}}</dd>
+                    {{end}}
+                  {{else}}
+                    <dd>No sleep or wake logged</dd>
+                  {{end}}
                 </div>
               </dl>
             </div>

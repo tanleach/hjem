@@ -94,8 +94,9 @@ func newApp(db *store, location *time.Location) *app {
 		"when": func(epoch int64) string {
 			return time.Unix(epoch, 0).In(location).Format("Jan 2, 2006, 3:04 PM MST")
 		},
-		"iso": func(epoch int64) string { return time.Unix(epoch, 0).UTC().Format(time.RFC3339) },
-		"ago": activityAgo,
+		"iso":      func(epoch int64) string { return time.Unix(epoch, 0).UTC().Format(time.RFC3339) },
+		"ago":      activityAgo,
+		"duration": careDuration,
 	})
 	return &app{db: db, location: location, template: template.Must(tmpl.ParseFS(assets, "web/page.html"))}
 }
@@ -621,6 +622,21 @@ func activityAgo(now time.Time, epoch int64) string {
 		return fmt.Sprintf("%d hr ago", minutes/60)
 	default:
 		return fmt.Sprintf("%d d ago", minutes/(24*60))
+	}
+}
+
+func careDuration(seconds int64) string {
+	minutes := seconds / 60
+	hours, remainder := minutes/60, minutes%60
+	switch {
+	case minutes < 1:
+		return "Under 1 min"
+	case hours == 0:
+		return fmt.Sprintf("%d min", minutes)
+	case remainder == 0:
+		return fmt.Sprintf("%d hr", hours)
+	default:
+		return fmt.Sprintf("%d hr %d min", hours, remainder)
 	}
 }
 
