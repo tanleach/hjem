@@ -367,6 +367,34 @@ func (db *store) careSummaries(ctx context.Context, startOfDay, now int64) (map[
 	return summaries, rows.Err()
 }
 
+func (db *store) recentCareEvents(ctx context.Context) (map[int64][]event, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT e.id, e.item_id, i.name, e.kind, e.occurred_at, e.title, e.notes, e.reading
+		FROM items i CROSS JOIN events e
+		WHERE i.archived = 0 AND i.kind = ? COLLATE NOCASE AND e.id IN (
+			SELECT recent.id FROM events recent
+			WHERE recent.item_id = i.id
+				AND lower(recent.kind) IN ('feeding', 'wet diaper', 'dirty diaper', 'sleep started', 'woke up', 'bath')
+			ORDER BY recent.occurred_at DESC, recent.id DESC LIMIT 10
+		)
+		ORDER BY e.occurred_at DESC, e.id DESC`, childItemKind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	history := make(map[int64][]event)
+	for rows.Next() {
+		value, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		id := value.ItemID.Int64
+		history[id] = append(history[id], value)
+	}
+	return history, rows.Err()
+}
+
 func (db *store) events(ctx context.Context, filter eventFilter) ([]event, bool, error) {
 	var clauses []string
 	var args []any

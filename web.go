@@ -50,6 +50,7 @@ type page struct {
 	Previous, Next           string
 	PinReturn                string
 	CareSummaries            map[int64]careSummary
+	RecentCare               map[int64][]event
 	SummaryTime              time.Time
 }
 
@@ -599,6 +600,12 @@ func (a *app) renderQuickAdd(w http.ResponseWriter, r *http.Request, status int,
 		return
 	}
 	data.CareSummaries = summaries
+	history, err := a.db.recentCareEvents(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	data.RecentCare = history
 	data.SummaryTime = now
 	a.render(w, r, status, data)
 }

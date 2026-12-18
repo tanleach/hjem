@@ -1,13 +1,14 @@
 const careItemPicker = document.querySelector("#quick-add-item");
-const careSummaries = document.querySelectorAll("[data-care-summary]");
+const carePanels = document.querySelectorAll("[data-care-summary], [data-care-history]");
 
 if (careItemPicker) {
-  function showSelectedSummary() {
-    for (const summary of careSummaries) {
-      summary.hidden = summary.dataset.careSummary !== careItemPicker.value;
+  function showSelectedCare() {
+    for (const panel of carePanels) {
+      const child = panel.dataset.careSummary ?? panel.dataset.careHistory;
+      panel.hidden = child !== careItemPicker.value;
     }
   }
 
-  careItemPicker.addEventListener("change", showSelectedSummary);
-  window.addEventListener("pageshow", showSelectedSummary);
+  careItemPicker.addEventListener("change", showSelectedCare);
+  window.addEventListener("pageshow", showSelectedCare);
 }

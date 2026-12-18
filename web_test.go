@@ -95,6 +95,12 @@ func TestQuickAddRepeatLogging(t *testing.T) {
 		if tc.when == "" && (!strings.Contains(body, "Diaper changes today:") || !strings.Contains(body, "Wet diaper · <time") || !strings.Contains(body, "just now")) {
 			t.Fatalf("latest diaper change missing from today's summary: %s", body)
 		}
+		_, history, found := strings.Cut(body, `id="care-timeline-heading"`)
+		if !found || !strings.Contains(history, `data-care-history="`+itemID+`">`) ||
+			!strings.Contains(history, `/events/`+strconv.FormatInt(eventID, 10)+`/edit`) ||
+			!strings.Contains(history, time.Unix(saved.OccurredAt, 0).UTC().Format(time.RFC3339)) {
+			t.Fatalf("saved event missing from recent care: %s", body)
+		}
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/quick-add", nil)
@@ -106,7 +112,7 @@ func TestQuickAddRepeatLogging(t *testing.T) {
 	}
 }
 
-func TestCareSummaryUsesActivityTime(t *testing.T) {
+func TestCareViewsUseActivityTime(t *testing.T) {
 	ctx := context.Background()
 	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
 	if err != nil {
@@ -138,6 +144,10 @@ func TestCareSummaryUsesActivityTime(t *testing.T) {
 		{child, 1200, "Sleep started"},
 		{child, 1200, "Woke up"}, // Same recorded time; newest entry wins.
 		{other, 1800, "Feeding"},
+		{child, 400, "bath"},
+		{child, -2, "Bath"},
+		{child, -3, "Bath"},
+		{child, 3602, "Note"},
 	} {
 		_, err := db.saveEvent(ctx, event{
 			ItemID: sql.NullInt64{Int64: entry.itemID, Valid: true},
@@ -164,6 +174,23 @@ func TestCareSummaryUsesActivityTime(t *testing.T) {
 	}
 	if summary := summaries[other]; summary.Feeding == nil || summary.Feeding.Today != 1 || summary.Diaper != nil {
 		t.Fatalf("unexpected summary for second child: %+v", summary)
+	}
+
+	history, err := db.recentCareEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKinds := []string{"Feeding", "Woke up", "Sleep started", "Feeding", "Dirty diaper", "bath", "Wet diaper", "feeding", "Feeding", "Bath"}
+	if got := history[child]; len(got) != len(wantKinds) {
+		t.Fatalf("got %d recent entries, want %d: %+v", len(got), len(wantKinds), got)
+	}
+	for i, activity := range history[child] {
+		if activity.ItemID.Int64 != child || activity.Kind != wantKinds[i] {
+			t.Fatalf("unexpected recent care entry at %d: %+v", i, activity)
+		}
+	}
+	if got := history[other]; len(got) != 1 || got[0].OccurredAt != midnight+1800 {
+		t.Fatalf("unexpected recent care for second child: %+v", got)
 	}
 }
 

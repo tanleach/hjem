@@ -119,6 +119,31 @@
         </section>
       {{end}}
       </div>
+      {{if .Children}}
+        <section class="care-timeline" aria-labelledby="care-timeline-heading">
+          <h2 id="care-timeline-heading">Recent care</h2>
+          {{range .Children}}
+            <div data-care-history="{{.ID}}"{{if ne .ID $.ItemSelection}} hidden{{end}}>
+              {{with index $.RecentCare .ID}}
+                <ol class="entries event-list">
+                  {{range .}}
+                    <li class="entry-heading">
+                      <div>
+                        <strong>{{.Kind}}</strong>
+                        <p class="muted"><time datetime="{{iso .OccurredAt}}">{{when .OccurredAt}}</time></p>
+                      </div>
+                      <a href="/events/{{.ID}}/edit" aria-label="Edit event: {{.Kind}} at {{when .OccurredAt}}">Edit</a>
+                    </li>
+                  {{end}}
+                </ol>
+              {{else}}
+                <p class="muted">No care logged for {{.Name}} yet.</p>
+              {{end}}
+            </div>
+          {{end}}
+          <p id="care-history-prompt" class="muted">Choose a child to see their recent care.</p>
+        </section>
+      {{end}}
     {{end}}
 
     {{if eq .View "timeline"}}
