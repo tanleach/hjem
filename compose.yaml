@@ -5,6 +5,7 @@ services:
       - "${HJEM_BIND:-127.0.0.1}:${HJEM_PORT:-8080}:8080"
     environment:
       HJEM_TZ: ${HJEM_TZ:-UTC}
+      HJEM_CHILDREN_TAB: "${HJEM_CHILDREN_TAB:-true}"
     volumes:
       - data:/data
     restart: unless-stopped

@@ -111,17 +111,21 @@ func TestMCPHouseholdWorkflow(t *testing.T) {
 	if len(events.Events) != 2 || events.Events[1].ID != wakeEvent.ID {
 		t.Fatalf("record count, order, or local date filter: %+v", events)
 	}
+	callTestMCP[mcpEvent](t, session, "add_event", addEventInput{
+		RequestID: "bottle", ItemID: &sam.ID, Kind: "Feeding", Reading: "Bottle · 90 mL", OccurredAt: "2024-01-02T00:07:00-05:00",
+	})
 	care := callTestMCP[careSummaryResult](t, session, "get_care_summary", careSummaryInput{
 		ChildID: sam.ID, From: "2024-01-02T00:00:00-05:00", Until: "2024-01-02T06:00:00-05:00",
 	})
 	if care.SleepState == nil || care.SleepState.State != "asleep" || len(care.Stretches) != 2 ||
 		care.Stretches[0].State != "awake" || care.Stretches[0].DurationSeconds != 1080 ||
-		care.Stretches[1].State != "asleep" || care.Stretches[1].DurationSeconds != 900 {
+		care.Stretches[1].State != "asleep" || care.Stretches[1].DurationSeconds != 900 ||
+		care.LastFeed == nil || care.LastFeed.Reading != "Bottle · 90 mL" {
 		t.Fatalf("overnight care summary: %+v", care)
 	}
 	page := httptest.NewRecorder()
-	newApp(db, location).routes().ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/quick-add", nil))
-	if body := page.Body.String(); page.Code != http.StatusOK || !strings.Contains(body, "Last awake stretch: 18 min") ||
+	newApp(db, location).routes().ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/quick-add?date=2024-01-02", nil))
+	if body := page.Body.String(); page.Code != http.StatusOK || !strings.Contains(body, "Awake · 18 min") ||
 		strings.Count(body, `aria-label="Edit event: Woke up at`) != 1 {
 		t.Fatalf("MCP entries didn't appear correctly on Children: %s", body)
 	}

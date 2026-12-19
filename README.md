@@ -24,6 +24,11 @@ HJEM_TZ=America/New_York
 `HJEM_TZ` defaults to `UTC`. Hjem stores event times as UTC instants and uses
 the configured time zone for entry, display, and date filters.
 
+The **Children** tab is enabled by default. For deployments that don't need it,
+set `HJEM_CHILDREN_TAB=false` in `.env` and run `docker compose up -d`.
+This hides the tab and disables its care page. Existing items and events stay
+on their regular timelines.
+
 ### Private access
 
 Hjem is single-user and has no built-in login. Compose defaults to the Docker
@@ -63,6 +68,17 @@ relationship**. For example, open a person's timeline, choose **Lives in**, and
 select a house. The relationship appears on both timelines and can be removed
 from either. Existing relationships are kept when an item is archived.
 
+### Maintenance
+
+Open **Maintenance → Add reminder** to choose a tracked item, event type, and
+repeat interval in days, weeks, or months. For example, set **Filter change**
+for your furnace to repeat every three months.
+
+Hjem calculates the due date from the newest matching event that has already
+happened, using the configured time zone. **Log completion** opens the normal
+event form with the item and event type filled in. For a job already done,
+enter when it happened. Reminders for archived items reappear when restored.
+
 ### Children
 
 Open **Children** and choose **Add a child**, or edit an existing person's item
@@ -72,6 +88,11 @@ past entries. Only active items with the **Child** type appear here.
 Choose a child and tap an activity to log it. Leave **Activity time** blank to
 use the current time. The **Today** panel shows the latest feed, diaper change,
 and sleep or wake entry, plus today's feed and diaper counts.
+Tap **Feeding** to log in one step, or open **Feeding details** to log a bottle
+with an optional amount or nursing with the side. Details appear in the care timeline.
+Use **Review date** or **Previous day** to see the full care timeline and totals
+for a past day. Sleep and awake durations show the portion within that day,
+including stretches that cross midnight.
 
 ## MCP for agents
 
@@ -142,3 +163,7 @@ go test ./...
 
 Outside Docker, `HJEM_ADDR` defaults to `127.0.0.1:8080`, and `HJEM_DB`
 defaults to `hjem.db` in the working directory.
+
+## License
+
+Hjem is released under the MIT License. See [LICENSE](LICENSE).

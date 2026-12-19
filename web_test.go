@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,40 @@ import (
 	"testing"
 	"time"
 )
+
+func TestChildrenTabCanBeDisabled(t *testing.T) {
+	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	child, err := db.saveItem(t.Context(), item{Name: "Sam", Kind: "Child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.saveEvent(t.Context(), event{
+		ItemID: sql.NullInt64{Int64: child, Valid: true}, Kind: "Feeding", Title: "Existing feed",
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	app := newApp(db, time.UTC)
+	app.hideChildren = true
+	handler := app.routes()
+
+	timeline := httptest.NewRecorder()
+	handler.ServeHTTP(timeline, httptest.NewRequest(http.MethodGet, "/items/"+strconv.FormatInt(child, 10), nil))
+	if body := timeline.Body.String(); timeline.Code != http.StatusOK ||
+		strings.Contains(body, `href="/quick-add"`) || !strings.Contains(body, "Existing feed") {
+		t.Fatalf("expected hidden tab and preserved item history: %d %s", timeline.Code, body)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(method, "/quick-add", nil))
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("disabled Children page: %s returned %d", method, response.Code)
+		}
+	}
+}
 
 func TestQuickAddRepeatLogging(t *testing.T) {
 	ctx := context.Background()
@@ -47,6 +82,7 @@ func TestQuickAddRepeatLogging(t *testing.T) {
 	for _, tc := range []struct{ kind, when string }{
 		{"Feeding", "2026-12-18T09:30"},
 		{"Wet diaper", ""},
+		{"Wet + dirty diaper", ""},
 	} {
 		form := url.Values{"item": {itemID}, "kind": {tc.kind}, "when": {tc.when}}
 		req := httptest.NewRequest(http.MethodPost, "/quick-add", strings.NewReader(form.Encode()))
@@ -83,23 +119,29 @@ func TestQuickAddRepeatLogging(t *testing.T) {
 		req.AddCookie(remembered)
 		get := httptest.NewRecorder()
 		handler.ServeHTTP(get, req)
-		body := get.Body.String()
+		body := html.UnescapeString(get.Body.String())
 		if get.Code != http.StatusOK ||
 			!strings.Contains(body, `value="`+itemID+`" selected`) ||
+			!strings.Contains(body, `name="kind" value="`+tc.kind+`"`) ||
 			!strings.Contains(body, "Logged <strong>"+tc.kind+"</strong> for Sam") ||
 			!strings.Contains(body, time.Unix(saved.OccurredAt, 0).UTC().Format(time.RFC3339)) ||
 			!strings.Contains(body, `name="when" value=""`) ||
 			!strings.Contains(body, `data-care-summary="`+itemID+`">`) {
 			t.Fatalf("missing confirmation, selection, or reset timestamp: %s", body)
 		}
-		if tc.when == "" && (!strings.Contains(body, "Diaper changes today:") || !strings.Contains(body, "Wet diaper · <time") || !strings.Contains(body, "just now")) {
+		if tc.when == "" && (!strings.Contains(body, "Diaper changes today:") || !strings.Contains(body, tc.kind+" · <time") || !strings.Contains(body, "just now")) {
 			t.Fatalf("latest diaper change missing from today's summary: %s", body)
 		}
-		_, history, found := strings.Cut(body, `id="care-timeline-heading"`)
+		day := time.Unix(saved.OccurredAt, 0).UTC().Format(time.DateOnly)
+		req = httptest.NewRequest(http.MethodGet, "/quick-add?date="+day, nil)
+		req.AddCookie(remembered)
+		dayPage := httptest.NewRecorder()
+		handler.ServeHTTP(dayPage, req)
+		_, history, found := strings.Cut(dayPage.Body.String(), `id="care-timeline-heading"`)
 		if !found || !strings.Contains(history, `data-care-history="`+itemID+`">`) ||
 			!strings.Contains(history, `/events/`+strconv.FormatInt(eventID, 10)+`/edit`) ||
 			!strings.Contains(history, time.Unix(saved.OccurredAt, 0).UTC().Format(time.RFC3339)) {
-			t.Fatalf("saved event missing from recent care: %s", body)
+			t.Fatalf("saved event missing from its care day: %s", dayPage.Body)
 		}
 	}
 
@@ -109,6 +151,65 @@ func TestQuickAddRepeatLogging(t *testing.T) {
 	handler.ServeHTTP(get, req)
 	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), `value="`+itemID+`" selected`) {
 		t.Fatal("quick add did not remember the selection on a fresh visit")
+	}
+}
+
+func TestFeedingDetailsKeepOneEventPerFeed(t *testing.T) {
+	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	child, err := db.saveItem(t.Context(), item{Name: "Sam", Kind: "Child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newApp(db, time.UTC).routes()
+	post := func(fields url.Values, when string) *httptest.ResponseRecorder {
+		t.Helper()
+		fields.Set("item", strconv.FormatInt(child, 10))
+		fields.Set("when", "2024-02-02T"+when)
+		req := httptest.NewRequest(http.MethodPost, "/quick-add", strings.NewReader(fields.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	for _, tc := range []struct {
+		fields        url.Values
+		when, reading string
+	}{
+		{url.Values{"feeding": {"bottle"}, "bottle_amount": {"2,5"}, "bottle_unit": {"oz"}}, "07:00", "Bottle · 2.5 fl oz"},
+		{url.Values{"feeding": {"nursing"}, "nursing_side": {"Both"}}, "07:30", "Nursing · Both"},
+		{url.Values{"feeding": {"bottle"}}, "06:55", "Bottle"},
+		{url.Values{"kind": {"Feeding"}, "bottle_amount": {"invalid"}}, "06:50", ""},
+	} {
+		saved := post(tc.fields, tc.when)
+		if saved.Code != http.StatusSeeOther {
+			t.Fatalf("feed at %s was not saved: %s", tc.when, saved.Body)
+		}
+		id, err := strconv.ParseInt(strings.TrimPrefix(saved.Header().Get("Location"), "/quick-add?saved="), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, err := db.getEvent(t.Context(), id)
+		if err != nil || value.Kind != "Feeding" || value.Reading != tc.reading {
+			t.Fatalf("unexpected saved feed at %s: %+v, %v", tc.when, value, err)
+		}
+	}
+	invalid := post(url.Values{"feeding": {"bottle"}, "bottle_amount": {"-1"}, "bottle_unit": {"ml"}}, "08:00")
+	if body := invalid.Body.String(); invalid.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(body, "Enter a positive bottle amount") || !strings.Contains(body, `class="feeding-details" open`) {
+		t.Fatalf("expected amount feedback with details still open: %s", body)
+	}
+
+	review := httptest.NewRecorder()
+	handler.ServeHTTP(review, httptest.NewRequest(http.MethodGet, "/quick-add?date=2024-02-02", nil))
+	summary, timeline, found := strings.Cut(review.Body.String(), `id="care-timeline-heading"`)
+	if review.Code != http.StatusOK || !found || !strings.Contains(summary, "Nursing · Both") ||
+		!strings.Contains(summary, "Feeds: 4") || !strings.Contains(timeline, "Bottle · 2.5 fl oz") ||
+		!strings.Contains(timeline, "Nursing · Both") || strings.Count(timeline, `aria-label="Edit event: Feeding at`) != 4 {
+		t.Fatalf("expected four feeds and their details in the day review: %s", review.Body)
 	}
 }
 
@@ -141,6 +242,7 @@ func TestCareViewsUseActivityTime(t *testing.T) {
 		{child, 3601, "Feeding"}, // Future entry.
 		{child, 300, "Wet diaper"},
 		{child, 600, "Dirty diaper"},
+		{child, 700, "Wet + dirty diaper"},
 		{child, 1200, "Sleep started"},
 		{child, 1200, "Woke up"}, // Same recorded time; newest entry wins.
 		{other, 1800, "Feeding"},
@@ -166,7 +268,7 @@ func TestCareViewsUseActivityTime(t *testing.T) {
 	if summary.Feeding == nil || summary.Feeding.Today != 2 || summary.Feeding.OccurredAt != midnight+900 {
 		t.Fatalf("unexpected feeding summary: %+v", summary.Feeding)
 	}
-	if summary.Diaper == nil || summary.Diaper.Today != 2 || summary.Diaper.Kind != "Dirty diaper" {
+	if summary.Diaper == nil || summary.Diaper.Today != 3 || summary.Diaper.Kind != "Wet + dirty diaper" {
 		t.Fatalf("unexpected diaper summary: %+v", summary.Diaper)
 	}
 	if summary.Sleep == nil || summary.Sleep.Asleep || summary.Sleep.Since != midnight+1200 ||
@@ -177,11 +279,11 @@ func TestCareViewsUseActivityTime(t *testing.T) {
 		t.Fatalf("unexpected summary for second child: %+v", summary)
 	}
 
-	history, err := db.recentCareEvents(ctx)
+	history, err := db.careEventsForDay(ctx, midnight, midnight+24*3600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantKinds := []string{"Feeding", "Woke up", "Sleep started", "Feeding", "Dirty diaper", "bath", "Wet diaper", "feeding", "Feeding", "Bath"}
+	wantKinds := []string{"Feeding", "Woke up", "Sleep started", "Feeding", "Wet + dirty diaper", "Dirty diaper", "bath", "Wet diaper", "feeding"}
 	if got := history[child]; len(got) != len(wantKinds) {
 		t.Fatalf("got %d recent entries, want %d: %+v", len(got), len(wantKinds), got)
 	}
@@ -243,6 +345,79 @@ func TestChildrenShowsSleepAndAwakeDurations(t *testing.T) {
 	}
 }
 
+func TestChildrenReviewsFullLocalCareDay(t *testing.T) {
+	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	child, err := db.saveItem(ctx, item{Name: "Sam", Kind: "Child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := db.saveItem(ctx, item{Name: "Alex", Kind: "Child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2024, time.March, 10, 0, 0, 0, 0, loc)
+	next := day.AddDate(0, 0, 1)
+	record := func(id int64, kind string, when time.Time) {
+		t.Helper()
+		if _, err := db.saveEvent(ctx, event{
+			ItemID: sql.NullInt64{Int64: id, Valid: true}, Kind: kind, OccurredAt: when.Unix(),
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(child, "Sleep started", day.Add(-30*time.Minute))
+	record(child, "Woke up", day.Add(150*time.Minute)) // 3:30 AM after clocks moved forward.
+	for minute := range 12 {
+		record(child, "Feeding", day.Add(6*time.Hour+time.Duration(minute)*time.Minute))
+	}
+	record(child, "Wet + dirty diaper", day.Add(12*time.Hour))
+	record(child, "Sleep started", next.Add(-30*time.Minute))
+	record(child, "Woke up", next.Add(75*time.Minute))
+	record(child, "Feeding", next)
+	record(other, "Feeding", day)
+
+	handler := newApp(db, loc).routes()
+	req := httptest.NewRequest(http.MethodGet, careDayURL(day.Format(time.DateOnly), child), nil)
+	req.AddCookie(&http.Cookie{Name: quickAddItemCookie, Value: strconv.FormatInt(other, 10)})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	body := response.Body.String()
+	for _, want := range []string{
+		`id="care-day-heading">Sun, Mar 10, 2024`,
+		`value="2024-03-10"`, `date=2024-03-09`, `date=2024-03-11`,
+		`data-care-summary="` + strconv.FormatInt(child, 10) + `">`,
+		`data-care-summary="` + strconv.FormatInt(other, 10) + `" hidden`,
+		"Feeds: 12", "Diaper changes: 1",
+		"Asleep · 2 hr 30 min", "Started before this day",
+		"Asleep · 30 min", "Continued into the next day",
+		`name="when" value=""`,
+	} {
+		if response.Code != http.StatusOK || !strings.Contains(body, want) {
+			t.Fatalf("status %d, missing %q in review:\n%s", response.Code, want, body)
+		}
+	}
+	_, timeline, _ := strings.Cut(body, `id="care-timeline-heading"`)
+	_, selected, _ := strings.Cut(timeline, `data-care-history="`+strconv.FormatInt(child, 10)+`">`)
+	selected, _, _ = strings.Cut(selected, "</ol>")
+	if total := strings.Count(selected, `aria-label="Edit event:`); total != 15 {
+		t.Fatalf("expected all 15 care entries for the chosen child and day, got %d:\n%s", total, timeline)
+	}
+	badDate := httptest.NewRecorder()
+	handler.ServeHTTP(badDate, httptest.NewRequest(http.MethodGet, "/quick-add?date=9999-01-01", nil))
+	if badDate.Code != http.StatusBadRequest || !strings.Contains(badDate.Body.String(), `id="care-day-heading">Today`) {
+		t.Fatalf("invalid review date must fall back to Today, got %d: %s", badDate.Code, badDate.Body)
+	}
+}
+
 func TestLANItemForm(t *testing.T) {
 	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
 	if err != nil {
@@ -250,6 +425,7 @@ func TestLANItemForm(t *testing.T) {
 	}
 	defer db.Close()
 	handler := newApp(db, time.UTC).routes()
+	// 192.0.2.0/24 is documentation-only space (RFC 5737); any origin works here.
 	const lanOrigin = "http://192.0.2.10:8765"
 
 	form := httptest.NewRecorder()

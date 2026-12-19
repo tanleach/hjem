@@ -251,11 +251,11 @@ func (t mcpTools) addItem(ctx context.Context, input addItemInput) (mcpItem, err
 type addEventInput struct {
 	RequestID  string `json:"request_id" jsonschema:"Unique ID for this event. Keep the same ID and arguments on retry."`
 	ItemID     *int64 `json:"item_id" jsonschema:"Tracked item ID from search_items, or explicitly 0 for a household-only event."`
-	Kind       string `json:"kind" jsonschema:"Event type, such as Feeding, Woke up, or Filter change."`
+	Kind       string `json:"kind" jsonschema:"Event type, such as Feeding, Wet + dirty diaper, Woke up, or Filter change."`
 	OccurredAt string `json:"occurred_at,omitempty" jsonschema:"RFC3339 timestamp with offset. Omit to use submission time."`
 	Title      string `json:"title,omitempty"`
 	Notes      string `json:"notes,omitempty"`
-	Reading    string `json:"reading,omitempty"`
+	Reading    string `json:"reading,omitempty" jsonschema:"Optional measurement or detail, such as Bottle · 90 mL or Nursing · Left for a Feeding event."`
 }
 
 func (t mcpTools) addEvent(ctx context.Context, input addEventInput) (mcpEvent, error) {
@@ -317,6 +317,7 @@ type careSummaryInput struct {
 type mcpCareActivity struct {
 	Kind       string `json:"kind"`
 	OccurredAt string `json:"occurred_at"`
+	Reading    string `json:"reading,omitempty"`
 }
 
 type mcpCareState struct {
@@ -375,11 +376,13 @@ func (t mcpTools) getCare(ctx context.Context, input careSummaryInput) (careSumm
 		StretchesUntil: until.In(t.location).Format(time.RFC3339Nano),
 	}
 	if summary.Feeding != nil {
-		result.LastFeed = &mcpCareActivity{summary.Feeding.Kind, t.timestamp(summary.Feeding.OccurredAt)}
+		result.LastFeed = &mcpCareActivity{
+			Kind: summary.Feeding.Kind, OccurredAt: t.timestamp(summary.Feeding.OccurredAt), Reading: summary.Feeding.Reading,
+		}
 		result.FeedsToday = summary.Feeding.Today
 	}
 	if summary.Diaper != nil {
-		result.LastDiaper = &mcpCareActivity{summary.Diaper.Kind, t.timestamp(summary.Diaper.OccurredAt)}
+		result.LastDiaper = &mcpCareActivity{Kind: summary.Diaper.Kind, OccurredAt: t.timestamp(summary.Diaper.OccurredAt)}
 		result.DiapersToday = summary.Diaper.Today
 	}
 	if sleep := summary.Sleep; sleep != nil {

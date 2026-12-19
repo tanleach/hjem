@@ -19,7 +19,8 @@
         Hjem
       </a>
       <nav class="header-nav" aria-label="Main navigation">
-        <a href="/quick-add"{{if eq .View "quick-add"}} aria-current="page"{{end}}>Children</a>
+        {{if not .HideChildren}}<a href="/quick-add"{{if eq .View "quick-add"}} aria-current="page"{{end}}>Children</a>{{end}}
+        <a href="/maintenance"{{if eq .View "maintenance"}} aria-current="page"{{end}}>Maintenance</a>
       </nav>
       <div class="header-actions">
         <a class="button" href="/items/new">Add item</a>
@@ -65,7 +66,7 @@
         {{if .Event.ID}}
           <p class="quick-confirmation" role="status">
             Logged <strong>{{.Event.Kind}}</strong>{{with .Event.ItemName}} for {{.}}{{end}}
-            at <time datetime="{{iso .Event.OccurredAt}}">{{when .Event.OccurredAt}}</time>.
+            at <time datetime="{{iso .Event.OccurredAt}}">{{when .Event.OccurredAt}}</time>{{with .Event.Reading}} · {{.}}{{end}}.
             <a href="/events/{{.Event.ID}}/edit">Edit event</a>
           </p>
         {{end}}
@@ -84,6 +85,36 @@
             <div class="care-buttons">
               {{range .Kinds}}<button name="kind" value="{{.}}" type="submit">{{.}}</button>{{end}}
             </div>
+            <details class="feeding-details"{{if .Feeding.Method}} open{{end}}>
+              <summary>Feeding details</summary>
+              <div class="feeding-options">
+                <fieldset>
+                  <legend>Bottle</legend>
+                  <div class="bottle-amount">
+                    <label>Amount <input id="bottle-amount" name="bottle_amount" inputmode="decimal" maxlength="12" value="{{.Feeding.Amount}}" placeholder="Optional"></label>
+                    <label>Unit
+                      <select name="bottle_unit">
+                        <option value="ml">mL</option>
+                        <option value="oz"{{if eq .Feeding.Unit "oz"}} selected{{end}}>fl oz</option>
+                      </select>
+                    </label>
+                  </div>
+                  <button id="log-bottle" name="feeding" value="bottle" type="submit">Log bottle</button>
+                </fieldset>
+                <fieldset>
+                  <legend>Nursing</legend>
+                  <label>Side
+                    <select name="nursing_side">
+                      <option value="">Choose a side</option>
+                      <option value="Left"{{if eq .Feeding.Side "Left"}} selected{{end}}>Left</option>
+                      <option value="Right"{{if eq .Feeding.Side "Right"}} selected{{end}}>Right</option>
+                      <option value="Both"{{if eq .Feeding.Side "Both"}} selected{{end}}>Both</option>
+                    </select>
+                  </label>
+                  <button name="feeding" value="nursing" type="submit">Log nursing</button>
+                </fieldset>
+              </div>
+            </details>
           </form>
           <p><a href="/items/new?kind=child">Add another child</a></p>
         {{else}}
@@ -91,23 +122,43 @@
         {{end}}
       </section>
       {{if .Children}}
-        <section class="form-card" aria-labelledby="care-today-heading">
-          <h2 id="care-today-heading">Today <small>· {{.SummaryTime.Format "Jan 2"}}</small></h2>
+        <section class="form-card" aria-labelledby="care-day-heading">
+          <h2 id="care-day-heading">{{if .CareToday}}Today <small>· {{.CareDate.Format "Jan 2"}}</small>{{else}}{{.CareDate.Format "Mon, Jan 2, 2006"}}{{end}}</h2>
+          <form class="care-date-form" action="/quick-add" method="get">
+            <input type="hidden" name="child" id="care-date-child" value="{{.ItemSelection}}">
+            <label>Review date
+              <input type="date" name="date" value="{{.CareDate.Format "2006-01-02"}}" max="{{.SummaryTime.Format "2006-01-02"}}" required>
+            </label>
+            <button type="submit">View day</button>
+          </form>
+          <nav class="care-date-nav" aria-label="Care dates">
+            {{with .CarePrevious}}<a href="{{careDayURL . $.ItemSelection}}" data-care-date-link>← Previous day</a>{{end}}
+            {{with .CareNext}}<a href="{{careDayURL . $.ItemSelection}}" data-care-date-link>Next day →</a>{{end}}
+            {{if not .CareToday}}<a href="{{careDayURL "" .ItemSelection}}" data-care-date-link>Today</a>{{end}}
+          </nav>
           {{range .Children}}
             {{$summary := index $.CareSummaries .ID}}
             <div data-care-summary="{{.ID}}"{{if ne .ID $.ItemSelection}} hidden{{end}}>
               <p class="muted">{{.Name}}</p>
               <dl class="care-summary">
                 <div>
+                  {{$feed := $summary.Feeding}}
                   <dt>Last feed</dt>
-                  <dd>{{with $summary.Feeding}}<time datetime="{{iso .OccurredAt}}">{{when .OccurredAt}}</time> <small>({{ago $.SummaryTime .OccurredAt}})</small>{{else}}No feed logged{{end}}</dd>
-                  <dd class="muted">Feeds today: {{with $summary.Feeding}}{{.Today}}{{else}}0{{end}}</dd>
+                  {{if and $feed (or $.CareToday $feed.Today)}}
+                    <dd><time datetime="{{iso $feed.OccurredAt}}">{{when $feed.OccurredAt}}</time>{{if $.CareToday}} <small>({{ago $.SummaryTime $feed.OccurredAt}})</small>{{end}}</dd>
+                    {{with $feed.Reading}}<dd>{{.}}</dd>{{end}}
+                  {{else}}
+                    <dd>No feed logged</dd>
+                  {{end}}
+                  <dd class="muted">Feeds{{if $.CareToday}} today{{end}}: {{with $feed}}{{.Today}}{{else}}0{{end}}</dd>
                 </div>
                 <div>
+                  {{$diaper := $summary.Diaper}}
                   <dt>Last diaper change</dt>
-                  <dd>{{with $summary.Diaper}}{{.Kind}} · <time datetime="{{iso .OccurredAt}}">{{when .OccurredAt}}</time> <small>({{ago $.SummaryTime .OccurredAt}})</small>{{else}}No diaper change logged{{end}}</dd>
-                  <dd class="muted">Diaper changes today: {{with $summary.Diaper}}{{.Today}}{{else}}0{{end}}</dd>
+                  <dd>{{if and $diaper (or $.CareToday $diaper.Today)}}{{$diaper.Kind}} · <time datetime="{{iso $diaper.OccurredAt}}">{{when $diaper.OccurredAt}}</time>{{if $.CareToday}} <small>({{ago $.SummaryTime $diaper.OccurredAt}})</small>{{end}}{{else}}No diaper change logged{{end}}</dd>
+                  <dd class="muted">Diaper changes{{if $.CareToday}} today{{end}}: {{with $diaper}}{{.Today}}{{else}}0{{end}}</dd>
                 </div>
+                {{if $.CareToday}}
                 <div>
                   <dt>Sleep</dt>
                   {{with $summary.Sleep}}
@@ -122,6 +173,7 @@
                     <dd>No sleep or wake logged</dd>
                   {{end}}
                 </div>
+                {{end}}
               </dl>
             </div>
           {{end}}
@@ -130,16 +182,39 @@
       {{end}}
       </div>
       {{if .Children}}
-        <section class="care-timeline" aria-labelledby="care-timeline-heading">
-          <h2 id="care-timeline-heading">Recent care</h2>
+        <section class="care-timeline" aria-labelledby="care-stretches-heading">
+          <h2 id="care-stretches-heading">Sleep and awake stretches</h2>
           {{range .Children}}
             <div data-care-history="{{.ID}}"{{if ne .ID $.ItemSelection}} hidden{{end}}>
-              {{with index $.RecentCare .ID}}
+              {{with index $.CareStretches .ID}}
+                <ul class="entries">
+                  {{range .}}
+                    <li>
+                      <strong>{{if .Asleep}}Asleep{{else}}Awake{{end}} · {{duration .Seconds}}</strong>
+                      <p class="muted"><time datetime="{{iso .Start}}">{{careClock .Start}}</time> – <time datetime="{{iso .End}}">{{careClock .End}}</time>{{if and .Ongoing (not .ContinuesIntoNextDay)}} · Ongoing{{end}}</p>
+                      {{if .StartedEarlier}}<p class="muted">Started before this day</p>{{end}}
+                      {{if .ContinuesIntoNextDay}}<p class="muted">{{if .Ongoing}}No end logged{{else}}Continued into the next day{{end}}</p>{{end}}
+                    </li>
+                  {{end}}
+                </ul>
+              {{else}}
+                <p class="muted">No sleep or awake stretches recorded for this day.</p>
+              {{end}}
+            </div>
+          {{end}}
+          <p id="care-stretches-prompt" class="muted">Choose a child to see their sleep and awake stretches.</p>
+        </section>
+        <section class="care-timeline" aria-labelledby="care-timeline-heading">
+          <h2 id="care-timeline-heading">Care timeline <small>· {{.CareDate.Format "Jan 2"}}</small></h2>
+          {{range .Children}}
+            <div data-care-history="{{.ID}}"{{if ne .ID $.ItemSelection}} hidden{{end}}>
+              {{with index $.CareEvents .ID}}
                 <ol class="entries event-list">
                   {{range .}}
                     <li class="entry-heading">
                       <div>
                         <strong>{{.Kind}}</strong>
+                        {{with .Reading}}<p>{{.}}</p>{{end}}
                         <p class="muted"><time datetime="{{iso .OccurredAt}}">{{when .OccurredAt}}</time></p>
                       </div>
                       <a href="/events/{{.ID}}/edit" aria-label="Edit event: {{.Kind}} at {{when .OccurredAt}}">Edit</a>
@@ -147,11 +222,11 @@
                   {{end}}
                 </ol>
               {{else}}
-                <p class="muted">No care logged for {{.Name}} yet.</p>
+                <p class="muted">No care logged for {{.Name}} on this day.</p>
               {{end}}
             </div>
           {{end}}
-          <p id="care-history-prompt" class="muted">Choose a child to see their recent care.</p>
+          <p id="care-history-prompt" class="muted">Choose a child to see their care timeline.</p>
         </section>
       {{end}}
     {{end}}
@@ -161,6 +236,7 @@
         {{with .Item.Notes}}<p class="notes">{{.}}</p>{{end}}
         <div class="actions">
           <a class="button" href="/items/{{.Item.ID}}/edit">Edit item</a>
+          {{if not .Item.Archived}}<a class="button" href="/maintenance/new?item={{.Item.ID}}">Set maintenance reminder</a>{{end}}
         </div>
         {{if .RecentKinds}}
           <section class="quick-log" aria-labelledby="quick-log-heading">
@@ -352,8 +428,85 @@
       </form>
     {{end}}
 
+    {{if eq .View "maintenance"}}
+      <p>Track recurring work such as filter changes and oil changes. Due dates update whenever you log a matching event.</p>
+      <div class="actions"><a class="button primary" href="/maintenance/new">Add reminder</a></div>
+      {{if .Reminders}}
+        <ul class="entries">
+          {{range .Reminders}}
+            <li class="maintenance-entry">
+              <div class="entry-heading">
+                <strong>{{.Kind}}</strong>
+                <span class="event-kind" data-status="{{.Label}}">{{.Label}}</span>
+              </div>
+              <p><a href="/items/{{.ItemID}}">{{.ItemName}}</a> · {{.Interval}}</p>
+              {{if .LastAt.Valid}}
+                <p>Due <time datetime="{{.Due.Format "2006-01-02"}}">{{.Due.Format "Jan 2, 2006"}}</time> · <span class="muted">Last logged <time datetime="{{iso .LastAt.Int64}}">{{when .LastAt.Int64}}</time></span></p>
+              {{else}}
+                <p class="muted">Log the first completion to set a due date.</p>
+              {{end}}
+              <div class="actions">
+                <a class="button" href="/maintenance/{{.ID}}/log">Log completion</a>
+                <a href="/maintenance/{{.ID}}/edit">Edit reminder</a>
+              </div>
+            </li>
+          {{end}}
+        </ul>
+      {{else}}
+        <p class="empty">No maintenance reminders for active items yet.</p>
+      {{end}}
+    {{end}}
+
+    {{if eq .View "maintenance-form"}}
+      {{if .Groups}}
+        <form class="editor form-card" method="post" action="/maintenance{{if .Reminder.ID}}/{{.Reminder.ID}}{{end}}">
+          <label>Tracked item
+            <select name="item" required>
+              <option value="">Choose an item</option>
+              {{range .Groups}}{{if not .Favorites}}
+                <optgroup label="{{.Kind}}">
+                  {{range .Items}}<option value="{{.ID}}"{{if eq .ID $.Reminder.ItemID}} selected{{end}}>{{.Name}}</option>{{end}}
+                </optgroup>
+              {{end}}{{end}}
+            </select>
+          </label>
+          <label>Event type
+            <input name="kind" value="{{.Reminder.Kind}}" maxlength="80" list="maintenance-event-types" placeholder="e.g. Filter change" required>
+            <small>Use the same event type you log when the job is complete.</small>
+          </label>
+          <datalist id="maintenance-event-types">
+            {{range .Kinds}}<option value="{{.}}">{{end}}
+          </datalist>
+          <label>Repeat every
+            <input type="number" name="period" min="1" max="365" value="{{if .Reminder.Period}}{{.Reminder.Period}}{{end}}" required>
+          </label>
+          <label>Interval unit
+            <select name="unit" required>
+              <option value="days"{{if eq .Reminder.Unit "days"}} selected{{end}}>Days</option>
+              <option value="weeks"{{if eq .Reminder.Unit "weeks"}} selected{{end}}>Weeks</option>
+              <option value="months"{{if eq .Reminder.Unit "months"}} selected{{end}}>Months</option>
+            </select>
+          </label>
+          <div class="actions"><button class="primary" type="submit">Save reminder</button><a href="/maintenance">Cancel</a></div>
+        </form>
+      {{else}}
+        <p><a href="/items/new">Add a tracked item</a> before setting a maintenance reminder.</p>
+      {{end}}
+      {{if .Reminder.ID}}
+        <details class="management">
+          <summary>Remove reminder</summary>
+          <p>Existing events stay on the item's timeline.</p>
+          <form class="delete" method="post" action="/maintenance/{{.Reminder.ID}}/delete">
+            <label class="check"><input type="checkbox" name="confirm" value="yes" required> Remove this reminder</label>
+            <button class="danger" type="submit">Remove reminder</button>
+          </form>
+        </details>
+      {{end}}
+    {{end}}
+
     {{if eq .View "event-form"}}
       <form class="editor form-card" method="post" action="/events{{if .Event.ID}}/{{.Event.ID}}{{end}}">
+        {{if .ReturnMaintenance}}<input type="hidden" name="return" value="maintenance">{{end}}
         <label>Event type <input name="kind" value="{{.Event.Kind}}" maxlength="80" list="event-types" required></label>
         <datalist id="event-types">
           {{range .Kinds}}<option value="{{.}}">{{end}}
@@ -386,7 +539,7 @@
         <label>Notes <textarea name="notes" maxlength="4000" rows="4">{{.Event.Notes}}</textarea></label>
         <div class="actions">
           <button class="primary" type="submit">Save event</button>
-          <a href="{{if and .ItemSelection (not .ItemUnavailable)}}/items/{{.ItemSelection}}{{else}}/{{end}}">Cancel</a>
+          <a href="{{if .ReturnMaintenance}}/maintenance{{else if and .ItemSelection (not .ItemUnavailable)}}/items/{{.ItemSelection}}{{else}}/{{end}}">Cancel</a>
         </div>
       </form>
       {{if .Event.ID}}

@@ -27,9 +27,10 @@ const localTime = "2006-01-02T15:04"
 const quickAddItemCookie = "hjem_quick_add_item"
 
 type app struct {
-	db       *store
-	location *time.Location
-	template *template.Template
+	db           *store
+	location     *time.Location
+	template     *template.Template
+	hideChildren bool
 }
 
 type page struct {
@@ -37,6 +38,7 @@ type page struct {
 	Item                     item
 	Items                    []item
 	Children                 []item
+	HideChildren             bool
 	Groups                   []itemGroup
 	Relationships            []relationship
 	Event                    event
@@ -49,9 +51,17 @@ type page struct {
 	From, Through            string
 	Previous, Next           string
 	PinReturn                string
+	Reminder                 maintenanceReminder
+	Reminders                []maintenanceStatus
+	ReturnMaintenance        bool
 	CareSummaries            map[int64]careSummary
-	RecentCare               map[int64][]event
+	CareEvents               map[int64][]event
+	CareStretches            map[int64][]careStretch
+	CareDate                 time.Time
+	CarePrevious, CareNext   string
+	CareToday                bool
 	SummaryTime              time.Time
+	Feeding                  feedingFields
 }
 
 type itemGroup struct {
@@ -94,9 +104,13 @@ func newApp(db *store, location *time.Location) *app {
 		"when": func(epoch int64) string {
 			return time.Unix(epoch, 0).In(location).Format("Jan 2, 2006, 3:04 PM MST")
 		},
-		"iso":      func(epoch int64) string { return time.Unix(epoch, 0).UTC().Format(time.RFC3339) },
-		"ago":      activityAgo,
-		"duration": careDuration,
+		"careClock": func(epoch int64) string {
+			return time.Unix(epoch, 0).In(location).Format("3:04 PM MST")
+		},
+		"careDayURL": careDayURL,
+		"iso":        func(epoch int64) string { return time.Unix(epoch, 0).UTC().Format(time.RFC3339) },
+		"ago":        activityAgo,
+		"duration":   careDuration,
 	})
 	return &app{db: db, location: location, template: template.Must(tmpl.ParseFS(assets, "web/page.html"))}
 }
@@ -104,8 +118,13 @@ func newApp(db *store, location *time.Location) *app {
 func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", a.timeline)
-	mux.HandleFunc("GET /quick-add", a.quickAdd)
-	mux.HandleFunc("POST /quick-add", a.saveEvent)
+	if !a.hideChildren {
+		mux.HandleFunc("GET /quick-add", a.quickAdd)
+		mux.HandleFunc("POST /quick-add", a.saveEvent)
+		mux.HandleFunc("GET /quick-add.js", func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFileFS(w, r, assets, "web/quick-add.js")
+		})
+	}
 	mux.HandleFunc("GET /items", a.items)
 	mux.HandleFunc("GET /items/new", a.itemForm)
 	mux.HandleFunc("POST /items", a.saveItem)
@@ -117,6 +136,13 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /items/{id}/delete", a.deleteItem)
 	mux.HandleFunc("POST /items/{id}/relationships", a.addRelationship)
 	mux.HandleFunc("POST /items/{id}/relationships/{relationship}/delete", a.removeRelationship)
+	mux.HandleFunc("GET /maintenance", a.maintenance)
+	mux.HandleFunc("GET /maintenance/new", a.maintenanceForm)
+	mux.HandleFunc("POST /maintenance", a.saveMaintenance)
+	mux.HandleFunc("GET /maintenance/{id}/edit", a.maintenanceForm)
+	mux.HandleFunc("POST /maintenance/{id}", a.saveMaintenance)
+	mux.HandleFunc("GET /maintenance/{id}/log", a.maintenanceLog)
+	mux.HandleFunc("POST /maintenance/{id}/delete", a.deleteMaintenance)
 	mux.HandleFunc("GET /events/new", a.eventForm)
 	mux.HandleFunc("POST /events", a.saveEvent)
 	mux.HandleFunc("GET /events/{id}/edit", a.eventForm)
@@ -138,9 +164,6 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /sidebar.js", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, assets, "web/sidebar.js")
 	})
-	mux.HandleFunc("GET /quick-add.js", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFileFS(w, r, assets, "web/quick-add.js")
-	})
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -153,6 +176,7 @@ func (a *app) routes() http.Handler {
 }
 
 func (a *app) render(w http.ResponseWriter, r *http.Request, status int, data page) {
+	data.HideChildren = a.hideChildren
 	items := data.Items
 	if data.View != "event-form" && data.View != "items" {
 		var err error
@@ -582,7 +606,9 @@ func (a *app) renderEventForm(w http.ResponseWriter, r *http.Request, status int
 
 func (a *app) quickAdd(w http.ResponseWriter, r *http.Request) {
 	var data page
-	if cookie, err := r.Cookie(quickAddItemCookie); err == nil {
+	if query := r.URL.Query(); query.Has("child") {
+		data.ItemSelection, _ = strconv.ParseInt(query.Get("child"), 10, 64)
+	} else if cookie, err := r.Cookie(quickAddItemCookie); err == nil {
 		data.ItemSelection, _ = strconv.ParseInt(cookie.Value, 10, 64)
 	}
 	if id, err := strconv.ParseInt(r.URL.Query().Get("saved"), 10, 64); err == nil && id > 0 {
@@ -599,22 +625,61 @@ func (a *app) quickAdd(w http.ResponseWriter, r *http.Request) {
 func (a *app) renderQuickAdd(w http.ResponseWriter, r *http.Request, status int, data page) {
 	data.View = "quick-add"
 	data.Title = "Children"
-	data.Kinds = []string{"Feeding", "Wet diaper", "Dirty diaper", "Sleep started", "Woke up", "Bath"}
+	data.Kinds = []string{"Feeding", "Wet diaper", "Dirty diaper", "Wet + dirty diaper", "Sleep started", "Woke up", "Bath"}
 	now := time.Now().In(a.location)
-	summaries, err := a.db.careSummaries(r.Context(), startOfDay(now).Unix(), now.Unix())
+	today := startOfDay(now)
+	day := today
+	if date := r.URL.Query().Get("date"); date != "" {
+		selected, err := time.ParseInLocation(time.DateOnly, date, a.location)
+		if err != nil || selected.Year() < 1 || selected.Format(time.DateOnly) != date || selected.After(today) {
+			data.Error = "Choose a valid date on or before today."
+			status = http.StatusBadRequest
+		} else {
+			day = selected
+		}
+	}
+	next := day.AddDate(0, 0, 1)
+	if previous := day.AddDate(0, 0, -1); previous.Year() >= 1 {
+		data.CarePrevious = previous.Format(time.DateOnly)
+	}
+	data.CareToday = day.Equal(today)
+	if !data.CareToday {
+		data.CareNext = next.Format(time.DateOnly)
+	}
+	data.CareDate = day
+	data.SummaryTime = now
+	ctx := r.Context()
+	from, until := day.Unix(), next.Unix()
+	summaries, err := a.db.careSummaries(ctx, from, min(now.Unix(), until-1))
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	data.CareSummaries = summaries
-	history, err := a.db.recentCareEvents(r.Context())
+	history, err := a.db.careEventsForDay(ctx, from, until)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	data.RecentCare = history
-	data.SummaryTime = now
+	data.CareEvents = history
+	stretches, err := a.db.careStretchesForDay(ctx, from, until, now.Unix())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	data.CareStretches = stretches
 	a.render(w, r, status, data)
+}
+
+func careDayURL(date string, childID int64) string {
+	query := make(url.Values)
+	if date != "" {
+		query.Set("date", date)
+	}
+	if childID > 0 {
+		query.Set("child", strconv.FormatInt(childID, 10))
+	}
+	return (&url.URL{Path: "/quick-add", RawQuery: query.Encode()}).String()
 }
 
 func startOfDay(now time.Time) time.Time {
@@ -650,6 +715,43 @@ func careDuration(seconds int64) string {
 	}
 }
 
+type feedingFields struct {
+	Method, Amount, Unit, Side string
+}
+
+func (f feedingFields) reading() (string, error) {
+	switch f.Method {
+	case "bottle":
+		if f.Amount == "" {
+			return "Bottle", nil
+		}
+		unit := "mL"
+		switch f.Unit {
+		case "ml":
+		case "oz":
+			unit = "fl oz"
+		default:
+			return "", validationError("Choose mL or fl oz for the bottle amount.")
+		}
+		amount, err := strconv.ParseFloat(strings.ReplaceAll(f.Amount, ",", "."), 64)
+		if len(f.Amount) > 12 || err != nil || amount <= 0 || strings.ContainsFunc(f.Amount, func(r rune) bool {
+			return (r < '0' || r > '9') && r != '.' && r != ','
+		}) {
+			return "", validationError("Enter a positive bottle amount, or leave it blank.")
+		}
+		return "Bottle · " + strconv.FormatFloat(amount, 'f', -1, 64) + " " + unit, nil
+	case "nursing":
+		switch f.Side {
+		case "Left", "Right", "Both":
+			return "Nursing · " + f.Side, nil
+		default:
+			return "", validationError("Choose left, right, or both for nursing.")
+		}
+	default:
+		return "", validationError("Choose bottle or nursing to log feeding details.")
+	}
+}
+
 func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok || !parseForm(w, r) {
@@ -676,6 +778,16 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 		View: "event-form", Title: title, When: field(r, "when"),
 		Event: event{ID: id, ItemID: previous.ItemID, Kind: field(r, "kind"), Title: field(r, "title"),
 			Notes: field(r, "notes"), Reading: field(r, "reading")},
+		ReturnMaintenance: !quickAdd && id == 0 && field(r, "return") == "maintenance",
+	}
+	if data.ReturnMaintenance {
+		data.Title = "Log maintenance"
+	}
+	if quickAdd {
+		data.Feeding = feedingFields{
+			Method: field(r, "feeding"), Amount: field(r, "bottle_amount"),
+			Unit: field(r, "bottle_unit"), Side: field(r, "nursing_side"),
+		}
 	}
 	selection, err := strconv.ParseInt(field(r, "item"), 10, 64)
 	if err != nil || selection < 0 || (quickAdd && selection == 0) {
@@ -702,6 +814,15 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 		}
 		draft.OccurredAt = when.Unix()
 	}
+	if data.Feeding.Method != "" {
+		reading, err := data.Feeding.reading()
+		if err != nil {
+			data.Error = err.Error()
+			renderForm(w, r, http.StatusUnprocessableEntity, data)
+			return
+		}
+		draft.Kind, draft.Reading = "Feeding", reading
+	}
 	savedID, err := a.recordEvent(ctx, draft, quickAdd)
 	var invalid validationError
 	switch {
@@ -723,6 +844,8 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 			Secure: r.TLS != nil,
 		})
 		http.Redirect(w, r, "/quick-add?saved="+strconv.FormatInt(savedID, 10), http.StatusSeeOther)
+	case data.ReturnMaintenance:
+		http.Redirect(w, r, "/maintenance", http.StatusSeeOther)
 	default:
 		http.Redirect(w, r, itemURL(selection), http.StatusSeeOther)
 	}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -35,6 +36,10 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("HJEM_TZ: %w", err)
 	}
+	childrenTab, err := strconv.ParseBool(env("HJEM_CHILDREN_TAB", "true"))
+	if err != nil {
+		return fmt.Errorf("HJEM_CHILDREN_TAB: use true or false: %w", err)
+	}
 	db, err := openStore(env("HJEM_DB", "hjem.db"))
 	if err != nil {
 		return err
@@ -42,6 +47,7 @@ func run(args []string) error {
 	defer db.Close()
 
 	app := newApp(db, location)
+	app.hideChildren = !childrenTab
 	server := &http.Server{
 		Addr:              env("HJEM_ADDR", "127.0.0.1:8080"),
 		Handler:           app.routes(),

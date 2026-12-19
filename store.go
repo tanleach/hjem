@@ -103,7 +103,7 @@ type eventFilter struct {
 
 const pageSize = 50
 const childItemKind = "Child"
-const schemaVersion = 4
+const schemaVersion = 5
 
 func connect(path, mode string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
@@ -189,6 +189,20 @@ func migrate(db *sql.DB) error {
 				PRIMARY KEY (tool, request_id)
 			);
 			PRAGMA user_version = 4;`); err != nil {
+			return err
+		}
+		fallthrough
+	case 4:
+		if _, err := tx.Exec(`
+			CREATE TABLE maintenance_reminders (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+				kind TEXT NOT NULL COLLATE NOCASE,
+				period INTEGER NOT NULL CHECK (period BETWEEN 1 AND 365),
+				unit TEXT NOT NULL CHECK (unit IN ('days', 'weeks', 'months')),
+				UNIQUE (item_id, kind)
+			);
+			PRAGMA user_version = 5;`); err != nil {
 			return err
 		}
 	case schemaVersion:
@@ -338,6 +352,7 @@ type careActivity struct {
 	Kind       string
 	OccurredAt int64
 	Today      int
+	Reading    string
 }
 
 type careSummary struct {
@@ -358,28 +373,29 @@ const previousSleepDuration = `
 		THEN occurred_at - LEAD(occurred_at) OVER activity_order
 	END`
 
+const diaperCareKinds = `'wet diaper', 'dirty diaper', 'wet + dirty diaper'`
+
 func (db *store) careSummaries(ctx context.Context, startOfDay, now int64) (map[int64]careSummary, error) {
 	rows, err := db.QueryContext(ctx, `
 		WITH care_events AS (
-			SELECT e.id, e.item_id, e.kind, e.occurred_at,
-				CASE lower(e.kind)
-					WHEN 'feeding' THEN 'feeding'
-					WHEN 'wet diaper' THEN 'diaper'
-					WHEN 'dirty diaper' THEN 'diaper'
+			SELECT e.id, e.item_id, e.kind, e.occurred_at, e.reading,
+				CASE
+					WHEN lower(e.kind) = 'feeding' THEN 'feeding'
+					WHEN lower(e.kind) IN (`+diaperCareKinds+`) THEN 'diaper'
 					ELSE 'sleep'
 				END AS category
 			FROM events e JOIN items i ON i.id = e.item_id
 			WHERE i.archived = 0 AND i.kind = ? COLLATE NOCASE AND e.occurred_at <= ?
-				AND lower(e.kind) IN ('feeding', 'wet diaper', 'dirty diaper', 'sleep started', 'woke up')
+				AND lower(e.kind) IN ('feeding', `+diaperCareKinds+`, 'sleep started', 'woke up')
 		), ranked AS (
-			SELECT item_id, category, kind, occurred_at,
+			SELECT item_id, category, kind, occurred_at, reading,
 				SUM(occurred_at >= ?) OVER (PARTITION BY item_id, category) AS today,
 				ROW_NUMBER() OVER activity_order AS position,
 				`+previousSleepDuration+` AS previous_duration
 			FROM care_events
 			WINDOW activity_order AS (PARTITION BY item_id, category ORDER BY occurred_at DESC, id DESC)
 		)
-		SELECT item_id, category, kind, occurred_at, today, previous_duration
+		SELECT item_id, category, kind, occurred_at, today, reading, previous_duration
 		FROM ranked WHERE position = 1`, childItemKind, now, startOfDay)
 	if err != nil {
 		return nil, err
@@ -392,7 +408,7 @@ func (db *store) careSummaries(ctx context.Context, startOfDay, now int64) (map[
 		var category string
 		var activity careActivity
 		var previousDuration sql.NullInt64
-		if err := rows.Scan(&itemID, &category, &activity.Kind, &activity.OccurredAt, &activity.Today, &previousDuration); err != nil {
+		if err := rows.Scan(&itemID, &category, &activity.Kind, &activity.OccurredAt, &activity.Today, &activity.Reading, &previousDuration); err != nil {
 			return nil, err
 		}
 		summary := summaries[itemID]
@@ -412,17 +428,14 @@ func (db *store) careSummaries(ctx context.Context, startOfDay, now int64) (map[
 	return summaries, rows.Err()
 }
 
-func (db *store) recentCareEvents(ctx context.Context) (map[int64][]event, error) {
+func (db *store) careEventsForDay(ctx context.Context, from, until int64) (map[int64][]event, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT e.id, e.item_id, i.name, e.kind, e.occurred_at, e.title, e.notes, e.reading
-		FROM items i CROSS JOIN events e
-		WHERE i.archived = 0 AND i.kind = ? COLLATE NOCASE AND e.id IN (
-			SELECT recent.id FROM events recent
-			WHERE recent.item_id = i.id
-				AND lower(recent.kind) IN ('feeding', 'wet diaper', 'dirty diaper', 'sleep started', 'woke up', 'bath')
-			ORDER BY recent.occurred_at DESC, recent.id DESC LIMIT 10
-		)
-		ORDER BY e.occurred_at DESC, e.id DESC`, childItemKind)
+		FROM events e JOIN items i ON i.id = e.item_id
+		WHERE i.archived = 0 AND i.kind = ? COLLATE NOCASE
+			AND e.occurred_at >= ? AND e.occurred_at < ?
+			AND lower(e.kind) IN ('feeding', `+diaperCareKinds+`, 'sleep started', 'woke up', 'bath')
+		ORDER BY e.occurred_at DESC, e.id DESC`, childItemKind, from, until)
 	if err != nil {
 		return nil, err
 	}
@@ -438,6 +451,55 @@ func (db *store) recentCareEvents(ctx context.Context) (map[int64][]event, error
 		history[id] = append(history[id], value)
 	}
 	return history, rows.Err()
+}
+
+type careStretch struct {
+	Start, End, Seconds  int64
+	Asleep, Ongoing      bool
+	StartedEarlier       bool
+	ContinuesIntoNextDay bool
+}
+
+func (db *store) careStretchesForDay(ctx context.Context, from, until, now int64) (map[int64][]careStretch, error) {
+	rows, err := db.QueryContext(ctx, `
+		WITH ranked AS (
+			SELECT e.id, item_id, lower(e.kind) AS state, occurred_at,
+				`+previousSleepDuration+` AS duration,
+				ROW_NUMBER() OVER activity_order AS position
+			FROM events e
+			JOIN (SELECT id FROM items WHERE archived = 0 AND kind = ? COLLATE NOCASE) i ON i.id = e.item_id
+			WHERE occurred_at <= ? AND lower(e.kind) IN ('sleep started', 'woke up')
+			WINDOW activity_order AS (PARTITION BY item_id ORDER BY occurred_at DESC, e.id DESC)
+		), stretches AS (
+			SELECT id, item_id, occurred_at - duration AS started_at, occurred_at AS ended_at,
+				state = 'woke up' AS asleep, 0 AS ongoing
+			FROM ranked WHERE duration > 0
+			UNION ALL
+			SELECT id, item_id, occurred_at, ?, state = 'sleep started', 1
+			FROM ranked WHERE position = 1 AND occurred_at < ?
+		)
+		SELECT item_id, started_at, ended_at, asleep, ongoing FROM stretches
+		WHERE ended_at > ? AND started_at < ?
+		ORDER BY started_at DESC, id DESC`, childItemKind, now, now, now, from, until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	days := make(map[int64][]careStretch)
+	for rows.Next() {
+		var itemID, startedAt, endedAt int64
+		var stretch careStretch
+		if err := rows.Scan(&itemID, &startedAt, &endedAt, &stretch.Asleep, &stretch.Ongoing); err != nil {
+			return nil, err
+		}
+		stretch.Start, stretch.End = max(startedAt, from), min(endedAt, until)
+		stretch.Seconds = stretch.End - stretch.Start
+		stretch.StartedEarlier = startedAt < from
+		stretch.ContinuesIntoNextDay = endedAt > until
+		days[itemID] = append(days[itemID], stretch)
+	}
+	return days, rows.Err()
 }
 
 func (db *store) events(ctx context.Context, filter eventFilter) ([]event, bool, error) {
@@ -528,6 +590,62 @@ func (db *store) eventKinds(ctx context.Context, itemID *int64) ([]string, error
 		kinds = append(kinds, kind)
 	}
 	return kinds, rows.Err()
+}
+
+func (db *store) maintenanceReminders(ctx context.Context, now int64) ([]maintenanceReminder, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT r.id, r.item_id, i.name, r.kind, r.period, r.unit, latest.occurred_at
+		FROM maintenance_reminders r JOIN items i ON i.id = r.item_id
+		LEFT JOIN events latest ON latest.id = (
+			SELECT e.id FROM events e
+			WHERE e.item_id = r.item_id AND e.kind = r.kind COLLATE NOCASE AND e.occurred_at <= ?
+			ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1
+		)
+		WHERE i.archived = 0
+		ORDER BY i.name COLLATE NOCASE, r.kind, r.id`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var reminders []maintenanceReminder
+	for rows.Next() {
+		var r maintenanceReminder
+		if err := rows.Scan(&r.ID, &r.ItemID, &r.ItemName, &r.Kind, &r.Period, &r.Unit, &r.LastAt); err != nil {
+			return nil, err
+		}
+		reminders = append(reminders, r)
+	}
+	return reminders, rows.Err()
+}
+
+func (db *store) getMaintenanceReminder(ctx context.Context, id int64) (maintenanceReminder, error) {
+	var r maintenanceReminder
+	err := db.QueryRowContext(ctx, `
+		SELECT r.id, r.item_id, i.name, r.kind, r.period, r.unit
+		FROM maintenance_reminders r JOIN items i ON i.id = r.item_id
+		WHERE r.id = ? AND i.archived = 0`, id).
+		Scan(&r.ID, &r.ItemID, &r.ItemName, &r.Kind, &r.Period, &r.Unit)
+	return r, err
+}
+
+func (db *store) saveMaintenanceReminder(ctx context.Context, r maintenanceReminder) error {
+	if r.ID == 0 {
+		return changed(db.ExecContext(ctx, `
+			INSERT INTO maintenance_reminders (item_id, kind, period, unit)
+			SELECT id, ?, ?, ? FROM items WHERE id = ? AND archived = 0`,
+			r.Kind, r.Period, r.Unit, r.ItemID))
+	}
+	return changed(db.ExecContext(ctx, `
+		UPDATE maintenance_reminders SET item_id = ?, kind = ?, period = ?, unit = ?
+		WHERE id = ?
+			AND EXISTS (SELECT 1 FROM items WHERE id = maintenance_reminders.item_id AND archived = 0)
+			AND EXISTS (SELECT 1 FROM items WHERE id = ? AND archived = 0)`,
+		r.ItemID, r.Kind, r.Period, r.Unit, r.ID, r.ItemID))
+}
+
+func (db *store) deleteMaintenanceReminder(ctx context.Context, id int64) error {
+	return changed(db.ExecContext(ctx, `DELETE FROM maintenance_reminders WHERE id = ?`, id))
 }
 
 func (db *store) saveEvent(ctx context.Context, value event, childOnly bool) (int64, error) {

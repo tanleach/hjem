@@ -1,12 +1,28 @@
 const careItemPicker = document.querySelector("#quick-add-item");
 const carePanels = document.querySelectorAll("[data-care-summary], [data-care-history]");
 const careStateTimers = document.querySelectorAll("[data-care-state-since]");
+const careDateChild = document.querySelector("#care-date-child");
+const careDateLinks = document.querySelectorAll("[data-care-date-link]");
+const bottleAmount = document.querySelector("#bottle-amount");
+
+bottleAmount?.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.isComposing) {
+    event.preventDefault();
+    bottleAmount.form.requestSubmit(document.querySelector("#log-bottle"));
+  }
+});
 
 if (careItemPicker) {
   function showSelectedCare() {
     for (const panel of carePanels) {
       const child = panel.dataset.careSummary ?? panel.dataset.careHistory;
       panel.hidden = child !== careItemPicker.value;
+    }
+    careDateChild.value = careItemPicker.value;
+    for (const link of careDateLinks) {
+      const url = new URL(link.href);
+      url.searchParams.set("child", careItemPicker.value);
+      link.href = url.href;
     }
   }
 
