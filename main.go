@@ -22,8 +22,11 @@ func main() {
 
 func run(args []string) error {
 	if len(args) > 0 {
+		if args[0] == "mcp" {
+			return runMCP(args[1:])
+		}
 		if len(args) != 2 || args[0] != "backup" {
-			return errors.New("usage: hjem [backup NEW_FILE]")
+			return errors.New("usage: hjem [backup NEW_FILE | mcp [--allow-writes]]")
 		}
 		return backup(env("HJEM_DB", "hjem.db"), args[1])
 	}

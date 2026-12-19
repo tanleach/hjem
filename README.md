@@ -73,6 +73,35 @@ Choose a child and tap an activity to log it. Leave **Activity time** blank to
 use the current time. The **Today** panel shows the latest feed, diaper change,
 and sleep or wake entry, plus today's feed and diaper counts.
 
+## MCP for agents
+
+After starting or upgrading Hjem, configure a stdio MCP client to run this
+command from the Compose project directory on the Docker host:
+
+```sh
+docker compose exec -T hjem hjem mcp
+```
+
+The client starts the command on demand. It uses the running container's
+database and time zone, and does not open a new port. If your client runs from
+another directory, pass `--project-directory /path/to/hjem` before `exec`.
+
+| Tool | What it does |
+| --- | --- |
+| `search_items` | Find tracked people, children, pets, and things by name or type and return their IDs. |
+| `search_timeline` | Find recorded events by keyword, item ID, event type, or local date range. |
+| `get_care_summary` | Review one child's latest feed and diaper change, today's counts, and sleep and awake stretches. |
+| `add_item` | Create a tracked item with a name, type, and optional notes. |
+| `add_event` | Record an event for an item ID, or explicitly pass `0` for a household-only event. |
+
+Only the search and summary tools are available by default. To let an agent
+create items and events, use `docker compose exec -T hjem hjem mcp --allow-writes`.
+Have the agent search for an item first and ask which one to use if names are
+ambiguous. Both creation tools require a unique `request_id`; reuse it with
+the same arguments on retry. An omitted event time means now; to backdate,
+send an RFC3339 timestamp with an offset, such as `2026-12-18T01:25:00-05:00`.
+Edit and delete entries in the web app.
+
 ## Backup and restore
 
 Create a consistent SQLite snapshot while Hjem is running and copy it off the

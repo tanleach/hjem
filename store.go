@@ -97,10 +97,13 @@ type eventFilter struct {
 	From   *int64
 	Until  *int64 // exclusive
 	Page   int
+	Limit  int
+	Query  string
 }
 
 const pageSize = 50
 const childItemKind = "Child"
+const schemaVersion = 4
 
 func connect(path, mode string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
@@ -175,7 +178,20 @@ func migrate(db *sql.DB) error {
 		if _, err := tx.Exec(`PRAGMA user_version = 3`); err != nil {
 			return err
 		}
+		fallthrough
 	case 3:
+		if _, err := tx.Exec(`
+			CREATE TABLE mcp_requests (
+				tool TEXT NOT NULL,
+				request_id TEXT NOT NULL,
+				fingerprint BLOB NOT NULL,
+				record_id INTEGER NOT NULL,
+				PRIMARY KEY (tool, request_id)
+			);
+			PRAGMA user_version = 4;`); err != nil {
+			return err
+		}
+	case schemaVersion:
 	default:
 		return fmt.Errorf("unsupported database version %d", version)
 	}
@@ -240,14 +256,22 @@ func (db *store) setPinned(ctx context.Context, id int64, pinned bool) error {
 
 func (db *store) saveItem(ctx context.Context, value item) (int64, error) {
 	if value.ID == 0 {
-		result, err := db.ExecContext(ctx, `INSERT INTO items(name, kind, notes) VALUES (?, ?, ?)`, value.Name, value.Kind, value.Notes)
-		if err != nil {
-			return 0, err
-		}
-		return result.LastInsertId()
+		return insertItem(ctx, db, value)
 	}
 	return value.ID, changed(db.ExecContext(ctx, `UPDATE items SET name = ?, kind = ?, notes = ? WHERE id = ?`,
 		value.Name, value.Kind, value.Notes, value.ID))
+}
+
+type sqlExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func insertItem(ctx context.Context, db sqlExecutor, value item) (int64, error) {
+	result, err := db.ExecContext(ctx, `INSERT INTO items(name, kind, notes) VALUES (?, ?, ?)`, value.Name, value.Kind, value.Notes)
+	if err != nil {
+		return 0, err
+	}
+	return result.LastInsertId()
 }
 
 func (db *store) setArchived(ctx context.Context, id int64, archived bool) error {
@@ -328,6 +352,12 @@ type careSleep struct {
 	PreviousDuration sql.NullInt64
 }
 
+const previousSleepDuration = `
+	CASE WHEN lower(kind) IN ('sleep started', 'woke up')
+		AND lower(kind) <> LEAD(lower(kind)) OVER activity_order
+		THEN occurred_at - LEAD(occurred_at) OVER activity_order
+	END`
+
 func (db *store) careSummaries(ctx context.Context, startOfDay, now int64) (map[int64]careSummary, error) {
 	rows, err := db.QueryContext(ctx, `
 		WITH care_events AS (
@@ -345,9 +375,7 @@ func (db *store) careSummaries(ctx context.Context, startOfDay, now int64) (map[
 			SELECT item_id, category, kind, occurred_at,
 				SUM(occurred_at >= ?) OVER (PARTITION BY item_id, category) AS today,
 				ROW_NUMBER() OVER activity_order AS position,
-				CASE WHEN category = 'sleep' AND lower(kind) <> LEAD(lower(kind)) OVER activity_order
-					THEN occurred_at - LEAD(occurred_at) OVER activity_order
-				END AS previous_duration
+				`+previousSleepDuration+` AS previous_duration
 			FROM care_events
 			WINDOW activity_order AS (PARTITION BY item_id, category ORDER BY occurred_at DESC, id DESC)
 		)
@@ -427,6 +455,15 @@ func (db *store) events(ctx context.Context, filter eventFilter) ([]event, bool,
 		clauses = append(clauses, "e.kind = ? COLLATE NOCASE")
 		args = append(args, filter.Kind)
 	}
+	if filter.Query != "" {
+		clauses = append(clauses, `(
+			instr(lower(COALESCE(i.name, '')), lower(?)) > 0 OR
+			instr(lower(e.kind), lower(?)) > 0 OR
+			instr(lower(e.title), lower(?)) > 0 OR
+			instr(lower(e.notes), lower(?)) > 0
+		)`)
+		args = append(args, filter.Query, filter.Query, filter.Query, filter.Query)
+	}
 	if filter.From != nil {
 		clauses = append(clauses, "e.occurred_at >= ?")
 		args = append(args, *filter.From)
@@ -440,7 +477,11 @@ func (db *store) events(ctx context.Context, filter eventFilter) ([]event, bool,
 		query += ` WHERE ` + strings.Join(clauses, ` AND `)
 	}
 	query += ` ORDER BY e.occurred_at DESC, e.id DESC LIMIT ? OFFSET ?`
-	args = append(args, pageSize+1, (filter.Page-1)*pageSize)
+	limit := filter.Limit
+	if limit == 0 {
+		limit = pageSize
+	}
+	args = append(args, limit+1, (filter.Page-1)*limit)
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, false, err
@@ -458,8 +499,8 @@ func (db *store) events(ctx context.Context, filter eventFilter) ([]event, bool,
 	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
-	if len(events) > pageSize {
-		return events[:pageSize], true, nil
+	if len(events) > limit {
+		return events[:limit], true, nil
 	}
 	return events, false, nil
 }
@@ -491,19 +532,23 @@ func (db *store) eventKinds(ctx context.Context, itemID *int64) ([]string, error
 
 func (db *store) saveEvent(ctx context.Context, value event, childOnly bool) (int64, error) {
 	if value.ID == 0 {
-		result, err := db.ExecContext(ctx, `INSERT INTO events(item_id, kind, occurred_at, title, notes, reading)
-			SELECT ?, ?, ?, ?, ?, ?
-			WHERE NOT ? OR EXISTS (
-				SELECT 1 FROM items WHERE id = ? AND archived = 0 AND kind = ? COLLATE NOCASE
-			)`, value.ItemID, value.Kind, value.OccurredAt, value.Title, value.Notes, value.Reading,
-			childOnly, value.ItemID, childItemKind)
-		if err := changed(result, err); err != nil {
-			return 0, err
-		}
-		return result.LastInsertId()
+		return insertEvent(ctx, db, value, childOnly)
 	}
 	return value.ID, changed(db.ExecContext(ctx, `UPDATE events SET item_id = ?, kind = ?, occurred_at = ?, title = ?, notes = ?, reading = ? WHERE id = ?`,
 		value.ItemID, value.Kind, value.OccurredAt, value.Title, value.Notes, value.Reading, value.ID))
+}
+
+func insertEvent(ctx context.Context, db sqlExecutor, value event, childOnly bool) (int64, error) {
+	result, err := db.ExecContext(ctx, `INSERT INTO events(item_id, kind, occurred_at, title, notes, reading)
+		SELECT ?, ?, ?, ?, ?, ?
+		WHERE NOT ? OR EXISTS (
+			SELECT 1 FROM items WHERE id = ? AND archived = 0 AND kind = ? COLLATE NOCASE
+		)`, value.ItemID, value.Kind, value.OccurredAt, value.Title, value.Notes, value.Reading,
+		childOnly, value.ItemID, childItemKind)
+	if err := changed(result, err); err != nil {
+		return 0, err
+	}
+	return result.LastInsertId()
 }
 
 func (db *store) deleteEvent(ctx context.Context, id int64) error {

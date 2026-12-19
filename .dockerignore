@@ -2,6 +2,8 @@
 !go.mod
 !go.sum
 !main.go
+!mcp.go
+!mcp_store.go
 !store.go
 !web.go
 !web

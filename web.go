@@ -319,26 +319,31 @@ func (a *app) filters(data page, pageText string) (eventFilter, error) {
 		}
 		filter.Page = int(number)
 	}
-	if data.From != "" {
-		start, err := time.ParseInLocation(time.DateOnly, data.From, a.location)
+	err := setTimelineDates(&filter, a.location, data.From, data.Through)
+	return filter, err
+}
+
+func setTimelineDates(filter *eventFilter, location *time.Location, from, through string) error {
+	if from != "" {
+		start, err := time.ParseInLocation(time.DateOnly, from, location)
 		if err != nil {
-			return filter, errors.New("Enter a valid start date.")
+			return errors.New("Enter a valid start date.")
 		}
 		epoch := start.Unix()
 		filter.From = &epoch
 	}
-	if data.Through != "" {
-		end, err := time.ParseInLocation(time.DateOnly, data.Through, a.location)
+	if through != "" {
+		end, err := time.ParseInLocation(time.DateOnly, through, location)
 		if err != nil {
-			return filter, errors.New("Enter a valid end date.")
+			return errors.New("Enter a valid end date.")
 		}
 		epoch := end.AddDate(0, 0, 1).Unix()
 		filter.Until = &epoch
 	}
-	if data.From != "" && data.Through != "" && data.From > data.Through {
-		return filter, errors.New("The start date must be on or before the end date.")
+	if from != "" && through != "" && from > through {
+		return errors.New("The start date must be on or before the end date.")
 	}
-	return filter, nil
+	return nil
 }
 
 func pageURL(path string, query url.Values, number int) string {
@@ -383,15 +388,7 @@ func (a *app) saveItem(w http.ResponseWriter, r *http.Request) {
 	value := item{
 		ID: id, Name: field(r, "name"), Kind: field(r, "kind"), Notes: field(r, "notes"),
 	}
-	if err := validateText("Name", value.Name, 100, true); err != nil {
-		a.invalidItem(w, r, value, err)
-		return
-	}
-	if err := validateText("Item type", value.Kind, 80, true); err != nil {
-		a.invalidItem(w, r, value, err)
-		return
-	}
-	if err := validateText("Notes", value.Notes, 4000, false); err != nil {
+	if err := validateItem(value); err != nil {
 		a.invalidItem(w, r, value, err)
 		return
 	}
@@ -401,6 +398,16 @@ func (a *app) saveItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, itemURL(id), http.StatusSeeOther)
+}
+
+func validateItem(value item) error {
+	if err := validateText("Name", value.Name, 100, true); err != nil {
+		return err
+	}
+	if err := validateText("Item type", value.Kind, 80, true); err != nil {
+		return err
+	}
+	return validateText("Notes", value.Notes, 4000, false)
 }
 
 func (a *app) invalidItem(w http.ResponseWriter, r *http.Request, value item, err error) {
@@ -594,8 +601,7 @@ func (a *app) renderQuickAdd(w http.ResponseWriter, r *http.Request, status int,
 	data.Title = "Children"
 	data.Kinds = []string{"Feeding", "Wet diaper", "Dirty diaper", "Sleep started", "Woke up", "Bath"}
 	now := time.Now().In(a.location)
-	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, a.location)
-	summaries, err := a.db.careSummaries(r.Context(), startOfDay.Unix(), now.Unix())
+	summaries, err := a.db.careSummaries(r.Context(), startOfDay(now).Unix(), now.Unix())
 	if err != nil {
 		fail(w, err)
 		return
@@ -609,6 +615,10 @@ func (a *app) renderQuickAdd(w http.ResponseWriter, r *http.Request, status int,
 	data.RecentCare = history
 	data.SummaryTime = now
 	a.render(w, r, status, data)
+}
+
+func startOfDay(now time.Time) time.Time {
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 }
 
 func activityAgo(now time.Time, epoch int64) string {
@@ -724,6 +734,13 @@ func (err validationError) Error() string { return string(err) }
 
 // recordEvent is the validation and persistence path for an event draft.
 func (a *app) recordEvent(ctx context.Context, draft event, childOnly bool) (int64, error) {
+	if err := validateEvent(draft); err != nil {
+		return 0, err
+	}
+	return a.db.saveEvent(ctx, draft, childOnly)
+}
+
+func validateEvent(draft event) error {
 	for _, input := range []struct {
 		label, text string
 		limit       int
@@ -735,10 +752,10 @@ func (a *app) recordEvent(ctx context.Context, draft event, childOnly bool) (int
 		{"Reading", draft.Reading, 100, false},
 	} {
 		if err := validateText(input.label, input.text, input.limit, input.required); err != nil {
-			return 0, err
+			return err
 		}
 	}
-	return a.db.saveEvent(ctx, draft, childOnly)
+	return nil
 }
 
 func (a *app) localTimestamp(epoch int64) string {
