@@ -62,6 +62,8 @@ type page struct {
 	CareToday                bool
 	SummaryTime              time.Time
 	Feeding                  feedingFields
+	Measurement              measurementFields
+	Growth                   map[int64]growthSummary
 }
 
 type itemGroup struct {
@@ -111,6 +113,9 @@ func newApp(db *store, location *time.Location) *app {
 		"iso":        func(epoch int64) string { return time.Unix(epoch, 0).UTC().Format(time.RFC3339) },
 		"ago":        activityAgo,
 		"duration":   careDuration,
+		"growthValue": func(value float64, unit string) string {
+			return strconv.FormatFloat(value, 'f', -1, 64) + " " + unit
+		},
 	})
 	return &app{db: db, location: location, template: template.Must(tmpl.ParseFS(assets, "web/page.html"))}
 }
@@ -668,6 +673,12 @@ func (a *app) renderQuickAdd(w http.ResponseWriter, r *http.Request, status int,
 		return
 	}
 	data.CareStretches = stretches
+	growth, err := a.db.growthForChild(ctx, now.Unix())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	data.Growth = growth
 	a.render(w, r, status, data)
 }
 
@@ -752,6 +763,35 @@ func (f feedingFields) reading() (string, error) {
 	}
 }
 
+// measurementUnits lists the accepted units for each growth measurement kind.
+var measurementUnits = map[string][]string{
+	"weight": {"kg", "lb"},
+	"height": {"cm", "in"},
+}
+
+type measurementFields struct {
+	Kind, Value, Unit string
+}
+
+// reading validates a growth measurement and returns its event kind and reading text.
+func (m measurementFields) reading() (string, string, error) {
+	allowed, ok := measurementUnits[m.Kind]
+	if !ok {
+		return "", "", validationError("Choose weight or height to log a measurement.")
+	}
+	if !slices.Contains(allowed, m.Unit) {
+		return "", "", validationError("Choose " + strings.Join(allowed, " or ") + " for the " + m.Kind + " unit.")
+	}
+	amount, err := strconv.ParseFloat(strings.ReplaceAll(m.Value, ",", "."), 64)
+	if len(m.Value) > 12 || err != nil || amount <= 0 || amount > 1000 || strings.ContainsFunc(m.Value, func(r rune) bool {
+		return (r < '0' || r > '9') && r != '.' && r != ','
+	}) {
+		return "", "", validationError("Enter a positive " + m.Kind + " value.")
+	}
+	label := strings.ToUpper(m.Kind[:1]) + m.Kind[1:]
+	return label, strconv.FormatFloat(amount, 'f', -1, 64) + " " + m.Unit, nil
+}
+
 func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok || !parseForm(w, r) {
@@ -788,6 +828,11 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 			Method: field(r, "feeding"), Amount: field(r, "bottle_amount"),
 			Unit: field(r, "bottle_unit"), Side: field(r, "nursing_side"),
 		}
+		if kind := field(r, "measurement"); kind != "" {
+			data.Measurement = measurementFields{
+				Kind: kind, Value: field(r, kind+"_value"), Unit: field(r, kind+"_unit"),
+			}
+		}
 	}
 	selection, err := strconv.ParseInt(field(r, "item"), 10, 64)
 	if err != nil || selection < 0 || (quickAdd && selection == 0) {
@@ -822,6 +867,15 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		draft.Kind, draft.Reading = "Feeding", reading
+	}
+	if data.Measurement.Kind != "" {
+		kind, reading, err := data.Measurement.reading()
+		if err != nil {
+			data.Error = err.Error()
+			renderForm(w, r, http.StatusUnprocessableEntity, data)
+			return
+		}
+		draft.Kind, draft.Reading = kind, reading
 	}
 	savedID, err := a.recordEvent(ctx, draft, quickAdd)
 	var invalid validationError

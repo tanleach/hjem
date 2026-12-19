@@ -115,6 +115,37 @@
                 </fieldset>
               </div>
             </details>
+            <details class="feeding-details measurement-details"{{if .Measurement.Kind}} open{{end}}>
+              <summary>Growth measurements</summary>
+              <div class="feeding-options">
+                <fieldset>
+                  <legend>Weight</legend>
+                  <div class="bottle-amount">
+                    <label>Value <input name="weight_value" inputmode="decimal" maxlength="12" value="{{if eq .Measurement.Kind "weight"}}{{.Measurement.Value}}{{end}}" placeholder="e.g. 9.2"></label>
+                    <label>Unit
+                      <select name="weight_unit">
+                        <option value="kg">kg</option>
+                        <option value="lb"{{if and (eq .Measurement.Kind "weight") (eq .Measurement.Unit "lb")}} selected{{end}}>lb</option>
+                      </select>
+                    </label>
+                  </div>
+                  <button name="measurement" value="weight" type="submit">Log weight</button>
+                </fieldset>
+                <fieldset>
+                  <legend>Height</legend>
+                  <div class="bottle-amount">
+                    <label>Value <input name="height_value" inputmode="decimal" maxlength="12" value="{{if eq .Measurement.Kind "height"}}{{.Measurement.Value}}{{end}}" placeholder="e.g. 54"></label>
+                    <label>Unit
+                      <select name="height_unit">
+                        <option value="cm">cm</option>
+                        <option value="in"{{if and (eq .Measurement.Kind "height") (eq .Measurement.Unit "in")}} selected{{end}}>in</option>
+                      </select>
+                    </label>
+                  </div>
+                  <button name="measurement" value="height" type="submit">Log height</button>
+                </fieldset>
+              </div>
+            </details>
           </form>
           <p><a href="/items/new?kind=child">Add another child</a></p>
         {{else}}
@@ -182,6 +213,41 @@
       {{end}}
       </div>
       {{if .Children}}
+        <section class="care-timeline" aria-labelledby="growth-heading">
+          <h2 id="growth-heading">Growth</h2>
+          {{range .Children}}
+            {{$growth := index $.Growth .ID}}
+            <div data-care-growth="{{.ID}}"{{if ne .ID $.ItemSelection}} hidden{{end}}>
+              {{if or $growth.Weight $growth.Height}}
+                <div class="growth-grid">
+                  {{with $growth.Weight}}
+                    {{$series := .}}
+                    <div class="growth-card">
+                      <h3>Weight</h3>
+                      <p><strong>{{growthValue $series.Latest.Value $series.Latest.Unit}}</strong> · <time datetime="{{iso $series.Latest.At}}">{{when $series.Latest.At}}</time></p>
+                      {{with $series.Latest.Change}}<p class="muted">{{.}} since <time datetime="{{iso $series.Previous.At}}">{{when $series.Previous.At}}</time></p>{{end}}
+                      {{$series.Chart}}
+                      <p class="muted">{{$series.Count}} measurement{{if ne $series.Count 1}}s{{end}}</p>
+                    </div>
+                  {{end}}
+                  {{with $growth.Height}}
+                    {{$series := .}}
+                    <div class="growth-card">
+                      <h3>Height</h3>
+                      <p><strong>{{growthValue $series.Latest.Value $series.Latest.Unit}}</strong> · <time datetime="{{iso $series.Latest.At}}">{{when $series.Latest.At}}</time></p>
+                      {{with $series.Latest.Change}}<p class="muted">{{.}} since <time datetime="{{iso $series.Previous.At}}">{{when $series.Previous.At}}</time></p>{{end}}
+                      {{$series.Chart}}
+                      <p class="muted">{{$series.Count}} measurement{{if ne $series.Count 1}}s{{end}}</p>
+                    </div>
+                  {{end}}
+                </div>
+              {{else}}
+                <p class="muted">No growth measurements logged for {{.Name}} yet.</p>
+              {{end}}
+            </div>
+          {{end}}
+          <p id="growth-prompt" class="muted">Choose a child to see their growth trend.</p>
+        </section>
         <section class="care-timeline" aria-labelledby="care-stretches-heading">
           <h2 id="care-stretches-heading">Sleep and awake stretches</h2>
           {{range .Children}}

@@ -1,5 +1,5 @@
 const careItemPicker = document.querySelector("#quick-add-item");
-const carePanels = document.querySelectorAll("[data-care-summary], [data-care-history]");
+const carePanels = document.querySelectorAll("[data-care-summary], [data-care-history], [data-care-growth]");
 const careStateTimers = document.querySelectorAll("[data-care-state-since]");
 const careDateChild = document.querySelector("#care-date-child");
 const careDateLinks = document.querySelectorAll("[data-care-date-link]");
@@ -15,7 +15,7 @@ bottleAmount?.addEventListener("keydown", event => {
 if (careItemPicker) {
   function showSelectedCare() {
     for (const panel of carePanels) {
-      const child = panel.dataset.careSummary ?? panel.dataset.careHistory;
+      const child = panel.dataset.careSummary ?? panel.dataset.careHistory ?? panel.dataset.careGrowth;
       panel.hidden = child !== careItemPicker.value;
     }
     careDateChild.value = careItemPicker.value;

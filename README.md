@@ -90,9 +90,13 @@ use the current time. The **Today** panel shows the latest feed, diaper change,
 and sleep or wake entry, plus today's feed and diaper counts.
 Tap **Feeding** to log in one step, or open **Feeding details** to log a bottle
 with an optional amount or nursing with the side. Details appear in the care timeline.
-Use **Review date** or **Previous day** to see the full care timeline and totals
-for a past day. Sleep and awake durations show the portion within that day,
-including stretches that cross midnight.
+Open **Growth measurements** to log a weight or height with its unit; readings
+like `9.2 kg` or `54 cm` feed the **Growth** trend panel with the latest value,
+change since the previous measurement, and a simple chart. Measurements stay
+editable like any other entry, and unparseable or hand-edited readings are
+skipped by the chart. Use **Review date** or **Previous day** to see the full
+care timeline and totals for a past day. Sleep and awake durations show the
+portion within that day, including stretches that cross midnight.
 
 ## MCP for agents
 
@@ -111,17 +115,21 @@ another directory, pass `--project-directory /path/to/hjem` before `exec`.
 | --- | --- |
 | `search_items` | Find tracked people, children, pets, and things by name or type and return their IDs. |
 | `search_timeline` | Find recorded events by keyword, item ID, event type, or local date range. |
-| `get_care_summary` | Review one child's latest feed and diaper change, today's counts, and sleep and awake stretches. |
+| `get_care_summary` | Review one child's latest feed, diaper change, and weight and height measurements, today's counts, and sleep and awake stretches. |
 | `add_item` | Create a tracked item with a name, type, and optional notes. |
 | `add_event` | Record an event for an item ID, or explicitly pass `0` for a household-only event. |
+| `update_event` | Correct an existing event's item, type, time, title, notes, or reading. Omitted fields keep their current values. |
+| `delete_event` | Delete one event. |
+| `update_item` | Correct an item's name, type, or notes. Omitted fields keep their current values. |
+| `delete_item` | Delete an item with no linked events or relationships. Archive items with history instead. |
 
 Only the search and summary tools are available by default. To let an agent
-create items and events, use `docker compose exec -T hjem hjem mcp --allow-writes`.
+create, update, or delete records, use `docker compose exec -T hjem hjem mcp --allow-writes`.
 Have the agent search for an item first and ask which one to use if names are
-ambiguous. Both creation tools require a unique `request_id`; reuse it with
-the same arguments on retry. An omitted event time means now; to backdate,
-send an RFC3339 timestamp with an offset, such as `2026-12-18T01:25:00-05:00`.
-Edit and delete entries in the web app.
+ambiguous. Every write tool requires a unique `request_id`; reuse it with the
+same arguments on retry, and a reused ID with different arguments is rejected.
+An omitted event time means now; to backdate, send an RFC3339 timestamp with an
+offset, such as `2026-12-18T01:25:00-05:00`.
 
 ## Backup and restore
 

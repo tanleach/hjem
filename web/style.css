@@ -207,8 +207,16 @@ textarea { resize: vertical; }
 .care-summary dd { margin: .25rem 0 0; }
 .care-timeline { margin-top: 1.5rem; }
 [data-care-summary]:not([hidden]) ~ #care-summary-prompt,
+[data-care-growth]:not([hidden]) ~ #growth-prompt,
 [data-care-history]:not([hidden]) ~ #care-stretches-prompt,
 [data-care-history]:not([hidden]) ~ #care-history-prompt { display: none; }
+.growth-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; }
+.growth-card { min-width: 0; padding: .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.growth-card h3 { margin: 0 0 .25rem; font-size: .95rem; color: var(--accent); }
+.growth-card p { margin: .25rem 0 0; font-size: .92rem; }
+.growth-card time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.growth-chart { display: block; width: 100%; max-width: 20rem; height: auto; margin-top: .5rem; color: var(--accent); }
+.growth-card .muted { font-size: .8rem; }
 .ledger-scroll { overflow-x: auto; margin-block: 1rem; }
 .ledger-table { width: 100%; min-width: 29rem; border-collapse: collapse; background: var(--surface); font-size: .92rem; }
 .ledger-table th, .ledger-table td { padding: .65rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }

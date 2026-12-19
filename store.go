@@ -434,7 +434,7 @@ func (db *store) careEventsForDay(ctx context.Context, from, until int64) (map[i
 		FROM events e JOIN items i ON i.id = e.item_id
 		WHERE i.archived = 0 AND i.kind = ? COLLATE NOCASE
 			AND e.occurred_at >= ? AND e.occurred_at < ?
-			AND lower(e.kind) IN ('feeding', `+diaperCareKinds+`, 'sleep started', 'woke up', 'bath')
+			AND lower(e.kind) IN ('feeding', `+diaperCareKinds+`, 'sleep started', 'woke up', 'bath', `+growthCareKinds+`)
 		ORDER BY e.occurred_at DESC, e.id DESC`, childItemKind, from, until)
 	if err != nil {
 		return nil, err

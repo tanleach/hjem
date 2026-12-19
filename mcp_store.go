@@ -111,3 +111,32 @@ func (db *store) mcpCreateOnce(ctx context.Context, tool, requestID string, inpu
 	}
 	return recordID, tx.Commit()
 }
+
+func mcpEventByID(ctx context.Context, tx *sql.Tx, id int64) (event, error) {
+	return scanEvent(tx.QueryRowContext(ctx, selectEvent+` WHERE e.id = ?`, id))
+}
+
+func mcpItemByID(ctx context.Context, tx *sql.Tx, id int64) (item, error) {
+	var value item
+	err := tx.QueryRowContext(ctx, `SELECT id, name, kind, notes, archived, pinned FROM items WHERE id = ?`, id).
+		Scan(&value.ID, &value.Name, &value.Kind, &value.Notes, &value.Archived, &value.Pinned)
+	return value, err
+}
+
+func mcpUpdateEvent(ctx context.Context, tx *sql.Tx, value event) error {
+	return changed(tx.ExecContext(ctx, `UPDATE events SET item_id = ?, kind = ?, occurred_at = ?, title = ?, notes = ?, reading = ? WHERE id = ?`,
+		value.ItemID, value.Kind, value.OccurredAt, value.Title, value.Notes, value.Reading, value.ID))
+}
+
+func mcpUpdateItem(ctx context.Context, tx *sql.Tx, value item) error {
+	return changed(tx.ExecContext(ctx, `UPDATE items SET name = ?, kind = ?, notes = ? WHERE id = ?`,
+		value.Name, value.Kind, value.Notes, value.ID))
+}
+
+func mcpDeleteEvent(ctx context.Context, tx *sql.Tx, id int64) error {
+	return changed(tx.ExecContext(ctx, `DELETE FROM events WHERE id = ?`, id))
+}
+
+func mcpDeleteItem(ctx context.Context, tx *sql.Tx, id int64) error {
+	return changed(tx.ExecContext(ctx, `DELETE FROM items WHERE id = ?`, id))
+}

@@ -59,7 +59,7 @@ func TestMCPHouseholdWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := connectTestMCP(t, newMCPServer(db, location, true))
-	if result, err := session.ListTools(t.Context(), nil); err != nil || len(result.Tools) != 5 {
+	if result, err := session.ListTools(t.Context(), nil); err != nil || len(result.Tools) != 9 {
 		t.Fatalf("write tools: %+v, %v", result, err)
 	}
 	sam := callTestMCP[mcpItem](t, session, "add_item", addItemInput{RequestID: "child", Name: "Sam", Kind: "child"})
@@ -202,5 +202,84 @@ func TestMCPConcurrentEventRetry(t *testing.T) {
 	values, _, err := db.events(t.Context(), eventFilter{Page: 1})
 	if err != nil || len(values) != 1 || values[0].ItemID.Valid {
 		t.Fatalf("household event count or target: %+v, %v", values, err)
+	}
+}
+
+func TestMCPWriteParity(t *testing.T) {
+	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	location, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := connectTestMCP(t, newMCPServer(db, location, true))
+	sam := callTestMCP[mcpItem](t, session, "add_item", addItemInput{RequestID: "child", Name: "Sam", Kind: "child"})
+	pet := callTestMCP[mcpItem](t, session, "add_item", addItemInput{RequestID: "pet", Name: "Rex", Kind: "Pet"})
+	feed := callTestMCP[mcpEvent](t, session, "add_event", addEventInput{
+		RequestID: "feed", ItemID: &sam.ID, Kind: "Feeding", Title: "Bottle", Reading: "Bottle · 90 mL",
+	})
+	diaper := callTestMCP[mcpEvent](t, session, "add_event", addEventInput{
+		RequestID: "diaper", ItemID: &sam.ID, Kind: "Wet + dirty diaper",
+	})
+	if feed.ID == 0 || diaper.ID == 0 {
+		t.Fatal("expected seeded events")
+	}
+
+	updated := callTestMCP[mcpEvent](t, session, "update_event", updateEventInput{
+		RequestID: "fix-feed", EventID: feed.ID, Kind: "Feeding", Title: "Bottle", Reading: "Bottle · 120 mL",
+	})
+	if updated.ID != feed.ID || updated.Kind != "Feeding" || updated.Reading != "Bottle · 120 mL" || updated.Title != "Bottle" {
+		t.Fatalf("update_event result: %+v", updated)
+	}
+	retry := callTestMCP[mcpEvent](t, session, "update_event", updateEventInput{
+		RequestID: "fix-feed", EventID: feed.ID, Kind: "Feeding", Title: "Bottle", Reading: "Bottle · 120 mL",
+	})
+	if retry != updated {
+		t.Fatalf("update retry: %+v, %+v", retry, updated)
+	}
+	conflict, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "update_event", Arguments: updateEventInput{RequestID: "fix-feed", EventID: feed.ID, Title: "Different"},
+	})
+	if err == nil && !conflict.IsError {
+		t.Fatalf("update fingerprint conflict: %+v, %v", conflict, err)
+	}
+	missing, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "update_event", Arguments: updateEventInput{RequestID: "missing-event", EventID: 999999, Title: "x"},
+	})
+	if err == nil && !missing.IsError {
+		t.Fatalf("update of missing event: %+v, %v", missing, err)
+	}
+
+	renamed := callTestMCP[mcpItem](t, session, "update_item", updateItemInput{
+		RequestID: "rename", ItemID: pet.ID, Name: "Rex Jr.", Kind: "Pet",
+	})
+	if renamed.ID != pet.ID || renamed.Name != "Rex Jr." || renamed.Kind != "Pet" {
+		t.Fatalf("update_item result: %+v", renamed)
+	}
+
+	deleted := callTestMCP[mcpDeleted](t, session, "delete_event", deleteEventInput{RequestID: "drop-feed", EventID: feed.ID})
+	if deleted.ID != feed.ID || deleted.Deleted != "event" {
+		t.Fatalf("delete_event result: %+v", deleted)
+	}
+	again := callTestMCP[mcpDeleted](t, session, "delete_event", deleteEventInput{RequestID: "drop-feed", EventID: feed.ID})
+	if again != deleted {
+		t.Fatalf("delete retry: %+v, %+v", again, deleted)
+	}
+	timeline := callTestMCP[timelineSearchResult](t, session, "search_timeline", timelineSearchInput{ItemID: &sam.ID})
+	if len(timeline.Events) != 1 || timeline.Events[0].ID != diaper.ID {
+		t.Fatalf("deleted event still listed: %+v", timeline)
+	}
+
+	blocked, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "delete_item", Arguments: deleteItemInput{RequestID: "drop-sam", ItemID: sam.ID},
+	})
+	if err == nil && !blocked.IsError {
+		t.Fatalf("delete of item with events: %+v, %v", blocked, err)
+	}
+	if got := callTestMCP[mcpDeleted](t, session, "delete_item", deleteItemInput{RequestID: "drop-pet", ItemID: pet.ID}); got.ID != pet.ID || got.Deleted != "item" {
+		t.Fatalf("delete_item result: %+v", got)
 	}
 }
