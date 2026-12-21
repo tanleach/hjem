@@ -80,6 +80,11 @@ func TestCareShortcutsAndRefresh(t *testing.T) {
 	}
 	post("/items/3/buttons", url.Values{"buttons": {"Oil change", "", "Log mileage"}, "ask_2": {"on"}}, 303)
 	car = get("/items/3", "").Body.String()
+	_, shortcuts, foundShortcuts := strings.Cut(car, `id="quick-shortcuts"`)
+	row, _, _ := strings.Cut(shortcuts, "</form>")
+	if !foundShortcuts || strings.Contains(row, `name="remove"`) || !strings.Contains(car, `id="remove-shortcut"`) {
+		t.Fatal("removal should be separate from one-tap logging")
+	}
 	for _, want := range []string{`name="kind" value="Oil change"`, `name="prompt" value="Log mileage"`, `name="ask_1" checked`} {
 		if !strings.Contains(car, want) {
 			t.Fatalf("missing shortcut setting %s", want)

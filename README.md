@@ -61,8 +61,9 @@ networks and the public internet.
    then choose **Save entry**. Cancel leaves the timeline unchanged.
    This list is shared across devices and also appears on the
    Children page for that child. Save a blank list to restore automatic buttons.
-   Use **×** beside a shortcut on the item timeline to remove it without
-   deleting events. Removed types stay out of automatic suggestions across
+   Right-click or press and hold a shortcut on the item timeline, then choose
+   **Remove shortcut**. You can also remove it under **Customize buttons**.
+   Past events stay intact. Removed types stay out of automatic suggestions across
    devices. **Restore hidden suggestions** clears those exclusions. To bring
    back a custom button and its value prompt, add it again in **Customize buttons**.
 4. Use **Household only** for events that don't belong to a tracked item. Filter

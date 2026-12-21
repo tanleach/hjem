@@ -436,17 +436,24 @@
             <h2 id="quick-log-heading">Quick log</h2>
             {{$set := index .QuickButtons .Item.ID}}
             {{if .RecentKinds}}
-            <p class="muted">Tap to log now. Use × to remove a shortcut and keep its history.</p>
-            <form class="actions" method="post" action="/events">
+            <p class="muted">Tap to log. Right-click or press and hold to remove a shortcut.</p>
+            <form class="actions" id="quick-shortcuts" method="post" action="/events">
               <input type="hidden" name="item" value="{{.Item.ID}}">
               {{range .RecentKinds}}
-                <span class="shortcut-pair">
                 {{if index $set.Ask .}}<button type="submit" name="prompt" value="{{.}}">{{.}}…</button>
                 {{else}}<button type="submit" name="kind" value="{{.}}">{{.}}</button>{{end}}
-                <button type="submit" name="remove" value="{{.}}" formaction="/items/{{$.Item.ID}}/buttons/visibility" aria-label="Remove {{.}} shortcut" title="Remove {{.}} shortcut">×</button>
-                </span>
               {{end}}
             </form>
+            <dialog id="remove-shortcut" aria-labelledby="remove-title">
+              <form class="editor form-card" method="post" action="/items/{{.Item.ID}}/buttons/visibility">
+                <h2 id="remove-title">Remove “<span></span>”?</h2>
+                <p>Past events will stay in the timeline.</p>
+                <div class="actions">
+                  <button type="button" autofocus>Cancel</button>
+                  <button type="submit" name="remove" class="danger">Remove shortcut</button>
+                </div>
+              </form>
+            </dialog>
             {{end}}
             {{if $set.Hidden}}
               <form method="post" action="/items/{{.Item.ID}}/buttons/visibility">
@@ -455,6 +462,11 @@
             {{end}}
             <details class="care-more">
               <summary>Customize buttons</summary>
+              {{if .RecentKinds}}
+                <form class="actions" method="post" action="/items/{{.Item.ID}}/buttons/visibility">
+                  {{range .RecentKinds}}<button name="remove" value="{{.}}">Remove {{.}}</button>{{end}}
+                </form>
+              {{end}}
               <form method="post" action="/items/{{.Item.ID}}/buttons">
                 <p>Enter up to 12 event types in display order. Check <strong>Ask for a value</strong> for readings like mileage.</p>
                 {{range $i, $kind := buttonRows $set}}
