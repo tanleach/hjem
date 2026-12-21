@@ -6,6 +6,7 @@
   <title>{{.Title}} · Hjem</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/sidebar.js" defer></script>
+  {{if or (eq .View "quick-add") (and (eq .View "timeline") .Item.ID)}}<script src="/quick-value.js" defer></script>{{end}}
   {{if eq .View "item-form"}}<script src="/item-types.js" defer></script>{{end}}
   {{if eq .View "quick-add"}}<script src="/quick-add.js" defer></script>{{end}}
 </head>
@@ -59,20 +60,34 @@
     </header>
     {{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
 
-    {{if eq .View "quick-value"}}
-      <form class="editor form-card" method="post" action="{{if .ValueCare}}/quick-add{{else}}/events{{end}}">
-        <strong>{{.Item.Name}}</strong>
+    {{define "value-fields"}}
+        <strong data-value-item>{{.Item.Name}}</strong>
         <input type="hidden" name="item" value="{{.Item.ID}}">
         <input type="hidden" name="kind" value="{{.Event.Kind}}">
         <input type="hidden" name="save_value" value="1">
         <input type="hidden" name="when" value="{{.When}}">
-        <label>Value <input name="reading" maxlength="100" placeholder="e.g. 42,100 mi" required autofocus></label>
-        <label>Notes (optional) <textarea name="notes" maxlength="4000" rows="2">{{.Event.Notes}}</textarea></label>
+        <label>Value <input name="reading" maxlength="100" pattern=".*\S.*" placeholder="e.g. 42,100 mi" required autofocus></label>
+        <label>Notes (optional) <textarea name="notes" maxlength="4000" rows="2">{{if eq .View "quick-value"}}{{.Event.Notes}}{{end}}</textarea></label>
         <div class="actions">
           <button class="primary" type="submit">Save entry</button>
+          {{if eq .View "quick-value"}}
           <a href="{{if .ValueCare}}/quick-add?child={{.Item.ID}}{{else}}/items/{{.Item.ID}}#quick-log-heading{{end}}">Cancel</a>
+          {{else}}
+          <button type="button" data-cancel>Cancel</button>
+          {{end}}
         </div>
+    {{end}}
+    {{if eq .View "quick-value"}}
+      <form class="editor form-card" method="post" action="{{if .ValueCare}}/quick-add{{else}}/events{{end}}">
+        {{template "value-fields" .}}
       </form>
+    {{else if or (eq .View "quick-add") (and (eq .View "timeline") .Item.ID)}}
+      <dialog id="quick-value" aria-labelledby="quick-value-title">
+        <form class="editor form-card" method="post" action="{{if eq .View "quick-add"}}/quick-add{{else}}/events{{end}}">
+          <h2 id="quick-value-title"></h2>
+          {{template "value-fields" .}}
+        </form>
+      </dialog>
     {{end}}
 
     {{if eq .View "quick-add"}}
@@ -421,14 +436,22 @@
             <h2 id="quick-log-heading">Quick log</h2>
             {{$set := index .QuickButtons .Item.ID}}
             {{if .RecentKinds}}
-            <p class="muted">Tap to log now. Buttons ending in … ask for a value first.</p>
+            <p class="muted">Tap to log now. Use × to remove a shortcut and keep its history.</p>
             <form class="actions" method="post" action="/events">
               <input type="hidden" name="item" value="{{.Item.ID}}">
               {{range .RecentKinds}}
+                <span class="shortcut-pair">
                 {{if index $set.Ask .}}<button type="submit" name="prompt" value="{{.}}">{{.}}…</button>
                 {{else}}<button type="submit" name="kind" value="{{.}}">{{.}}</button>{{end}}
+                <button type="submit" name="remove" value="{{.}}" formaction="/items/{{$.Item.ID}}/buttons/visibility" aria-label="Remove {{.}} shortcut" title="Remove {{.}} shortcut">×</button>
+                </span>
               {{end}}
             </form>
+            {{end}}
+            {{if $set.Hidden}}
+              <form method="post" action="/items/{{.Item.ID}}/buttons/visibility">
+                <button type="submit" name="restore" value="all">Restore hidden suggestions ({{len $set.Hidden}})</button>
+              </form>
             {{end}}
             <details class="care-more">
               <summary>Customize buttons</summary>

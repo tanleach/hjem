@@ -103,6 +103,32 @@ func TestCareShortcutsAndRefresh(t *testing.T) {
 	if !strings.Contains(car, "42,100 mi") || !strings.Contains(car, "Fill-up") {
 		t.Fatal("missing mileage reading or notes")
 	}
+	const visibility = "/items/3/buttons/visibility"
+	post(visibility, url.Values{"remove": {"Oil change"}}, 303)
+	car = get("/items/3", "").Body.String()
+	if strings.Contains(car, `name="kind" value="Oil change"`) || !strings.Contains(car, `name="prompt" value="Log mileage"`) {
+		t.Fatal("removing a shortcut changed the remaining prompt")
+	}
+	post(visibility, url.Values{"remove": {"Log mileage"}}, 303)
+	car = get("/items/3", "").Body.String()
+	if strings.Contains(car, `name="remove"`) || !strings.Contains(car, "42,100 mi") || !strings.Contains(car, "Restore hidden suggestions") {
+		t.Fatal("last custom shortcut resurfaced or mileage history lost")
+	}
+	post(visibility, url.Values{"restore": {"all"}}, 303)
+	if !strings.Contains(get("/items/3", "").Body.String(), `name="remove" value="Log mileage"`) {
+		t.Fatal("automatic shortcut not restored")
+	}
+	post(visibility, url.Values{"remove": {"Log mileage"}}, 303)
+	post("/events", url.Values{"item": {"3"}, "kind": {"Log mileage"}, "reading": {"42,200 mi"}}, 303)
+	car = get("/items/3", "").Body.String()
+	if strings.Contains(car, `name="remove"`) || !strings.Contains(car, "42,200 mi") {
+		t.Fatal("hidden suggestion resurfaced after a new entry")
+	}
+	post("/items/3/buttons", url.Values{"buttons": {"Log mileage"}, "ask_0": {"on"}}, 303)
+	car = get("/items/3", "").Body.String()
+	if !strings.Contains(car, `name="prompt" value="Log mileage"`) || strings.Contains(car, "Restore hidden suggestions") {
+		t.Fatal("re-adding a custom shortcut should clear its exclusion")
+	}
 	post("/items/1/buttons", url.Values{"buttons": {"Temperature"}, "ask_0": {"on"}}, 303)
 	if !strings.Contains(get("/quick-add?child=1", "").Body.String(), `name="prompt" value="Temperature"`) {
 		t.Fatal("missing child value shortcut")

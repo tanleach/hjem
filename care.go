@@ -16,12 +16,17 @@ var errDuplicateCare = errors.New("possible duplicate care entry")
 var standardCareKinds = []string{"Feeding", "Wet diaper", "Dirty diaper", "Wet + dirty diaper", "Sleep started", "Woke up", "Bath"}
 
 type quickButtons struct {
-	Kinds []string
-	Ask   map[string]bool
+	Kinds  []string
+	Ask    map[string]bool
+	Hidden map[string]bool
 }
 
 func (db *store) quickButtons(ctx context.Context, itemID int64) (map[int64]quickButtons, error) {
-	rows, err := db.QueryContext(ctx, `SELECT b.item_id, b.kind, b.ask_value FROM quick_buttons b
+	rows, err := db.QueryContext(ctx, `SELECT b.item_id, b.kind, b.ask_value, b.hidden FROM (
+		SELECT item_id, kind, ask_value, position, 0 AS hidden FROM quick_buttons
+		UNION ALL
+		SELECT item_id, kind, 0, 0, 1 FROM hidden_quick_buttons
+		) b
 		JOIN items i ON i.id = b.item_id WHERE i.archived = 0 AND
 		(b.item_id = ? OR (? = 0 AND i.kind = 'Child' COLLATE NOCASE))
 		ORDER BY b.item_id, b.position`, itemID, itemID)
@@ -33,19 +38,67 @@ func (db *store) quickButtons(ctx context.Context, itemID int64) (map[int64]quic
 	for rows.Next() {
 		var id int64
 		var kind string
-		var ask bool
-		if err := rows.Scan(&id, &kind, &ask); err != nil {
+		var ask, hidden bool
+		if err := rows.Scan(&id, &kind, &ask, &hidden); err != nil {
 			return nil, err
 		}
 		set := buttons[id]
-		set.Kinds = append(set.Kinds, kind)
-		if set.Ask == nil {
-			set.Ask = make(map[string]bool)
+		if hidden {
+			if set.Hidden == nil {
+				set.Hidden = make(map[string]bool)
+			}
+			set.Hidden[strings.ToLower(kind)] = true
+		} else {
+			set.Kinds = append(set.Kinds, kind)
+			if set.Ask == nil {
+				set.Ask = make(map[string]bool)
+			}
+			set.Ask[kind] = ask
 		}
-		set.Ask[kind] = ask
 		buttons[id] = set
 	}
 	return buttons, rows.Err()
+}
+
+func (a *app) quickButtonVisibility(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok || !parseForm(w, r) {
+		return
+	}
+	kind := field(r, "remove")
+	restore := field(r, "restore") == "all"
+	if !restore && validateText("Event type", kind, 80, true) != nil {
+		http.Error(w, "Choose a valid button.", http.StatusUnprocessableEntity)
+		return
+	}
+	ctx := r.Context()
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer tx.Rollback()
+	if restore {
+		_, err = tx.ExecContext(ctx, `DELETE FROM hidden_quick_buttons WHERE item_id = ?
+			AND EXISTS (SELECT 1 FROM items WHERE id = ? AND archived = 0)`, id, id)
+	} else {
+		_, err = tx.ExecContext(ctx, `INSERT INTO hidden_quick_buttons(item_id, kind)
+			SELECT id, ? FROM items WHERE id = ? AND archived = 0
+			ON CONFLICT DO NOTHING`, kind, id)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `DELETE FROM quick_buttons WHERE item_id = ? AND kind = ?
+				AND EXISTS (SELECT 1 FROM items WHERE id = ? AND archived = 0)`, id, kind, id)
+		}
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		fail(w, err)
+		return
+	}
+	http.Redirect(w, r, itemURL(id)+"#quick-log-heading", http.StatusSeeOther)
 }
 
 func (a *app) saveQuickButtons(w http.ResponseWriter, r *http.Request) {
@@ -96,6 +149,10 @@ func (a *app) saveQuickButtons(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for n, kind := range kinds {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM hidden_quick_buttons WHERE item_id = ? AND kind = ?`, id, kind); err != nil {
+			fail(w, err)
+			return
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO quick_buttons(item_id, position, kind, ask_value) VALUES (?, ?, ?, ?)`, id, n, kind, ask[kind]); err != nil {
 			fail(w, err)
 			return
@@ -133,7 +190,7 @@ func buttonsForCare(set quickButtons, state *careSleep) careButtons {
 			}
 			key = strings.ToLower(kind)
 		}
-		if chosen[key] {
+		if chosen[key] || (len(set.Kinds) == 0 && set.Hidden[key]) {
 			continue
 		}
 		buttons.Main = append(buttons.Main, kind)

@@ -21,7 +21,7 @@ import (
 	"unicode/utf8"
 )
 
-//go:embed web/page.html web/style.css web/item-types.js web/sidebar.js web/quick-add.js
+//go:embed web/page.html web/style.css web/item-types.js web/sidebar.js web/quick-add.js web/quick-value.js
 var assets embed.FS
 
 const localTime = "2006-01-02T15:04"
@@ -135,6 +135,9 @@ func newApp(db *store, location *time.Location) *app {
 func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", a.timeline)
+	mux.HandleFunc("GET /quick-value.js", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, assets, "web/quick-value.js")
+	})
 	if !a.hideChildren {
 		mux.HandleFunc("GET /quick-add", a.quickAdd)
 		mux.HandleFunc("POST /quick-add", a.saveEvent)
@@ -151,6 +154,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /items/{id}", a.saveItem)
 	mux.HandleFunc("POST /items/{id}/pin", a.pinItem)
 	mux.HandleFunc("POST /items/{id}/buttons", a.saveQuickButtons)
+	mux.HandleFunc("POST /items/{id}/buttons/visibility", a.quickButtonVisibility)
 	mux.HandleFunc("POST /items/{id}/archive", a.archiveItem)
 	mux.HandleFunc("POST /items/{id}/delete", a.deleteItem)
 	mux.HandleFunc("POST /items/{id}/relationships", a.addRelationship)

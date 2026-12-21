@@ -148,6 +148,9 @@ textarea { resize: vertical; }
 }
 
 .editor { display: grid; gap: 1rem; max-width: 34rem; }
+#quick-value { width: min(30rem, 92vw); border: 0; padding: 0; border-radius: var(--radius); color: var(--text); background: var(--surface); }
+#quick-value::backdrop { background: rgb(10 25 40 / 55%); }
+#quick-value :is(form, h2) { margin: 0; }
 #item-type-suggestions:not([hidden]) { display: flex; flex-wrap: wrap; gap: .5rem; list-style: none; margin: .5rem 0 0; padding: 0; }
 .filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .8rem; }
 .filter-fields { flex: 1 1 36rem; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); gap: .8rem; }
@@ -164,6 +167,9 @@ textarea { resize: vertical; }
 .quick-log { background: var(--soft-accent); }
 .quick-log h2, .quick-log p, .entry-heading h3, .item-name { margin: 0; }
 .quick-log form { margin-top: .65rem; }
+.shortcut-pair { display: inline-flex; max-width: 100%; }
+.shortcut-pair button:first-child { border-radius: var(--radius) 0 0 var(--radius); overflow-wrap: anywhere; min-width: 0; }
+.shortcut-pair button:last-child { border-radius: 0 var(--radius) var(--radius) 0; min-width: 2.75rem; margin-left: -1px; font-size: 1.15rem; color: var(--danger); }
 .shortcut-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .6rem; align-items: center; margin: .5rem 0; }
 .shortcut-row .check { font-size: .85rem; margin: 0; cursor: pointer; }
 .entries { list-style: none; padding: 0; display: grid; gap: .65rem; }

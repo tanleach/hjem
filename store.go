@@ -103,7 +103,7 @@ type eventFilter struct {
 
 const pageSize = 50
 const childItemKind = "Child"
-const schemaVersion = 8
+const schemaVersion = 9
 
 func connect(path, mode string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
@@ -240,6 +240,17 @@ func migrate(db *sql.DB) error {
 		if _, err := tx.Exec(`
 			ALTER TABLE quick_buttons ADD COLUMN ask_value INTEGER NOT NULL DEFAULT 0;
 			PRAGMA user_version = 8;`); err != nil {
+			return err
+		}
+		fallthrough
+	case 8:
+		if _, err := tx.Exec(`
+			CREATE TABLE hidden_quick_buttons (
+				item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+				kind TEXT NOT NULL COLLATE NOCASE,
+				PRIMARY KEY (item_id, kind)
+			);
+			PRAGMA user_version = 9;`); err != nil {
 			return err
 		}
 	case schemaVersion:
@@ -609,7 +620,9 @@ func (db *store) eventKinds(ctx context.Context, itemID *int64) ([]string, error
 	query := `SELECT kind FROM events GROUP BY kind COLLATE NOCASE ORDER BY kind COLLATE NOCASE`
 	var args []any
 	if itemID != nil {
-		query = `SELECT kind FROM events WHERE item_id = ? GROUP BY kind COLLATE NOCASE
+		query = `SELECT kind FROM events e WHERE item_id = ?
+			AND NOT EXISTS (SELECT 1 FROM hidden_quick_buttons h WHERE h.item_id = e.item_id AND h.kind = e.kind)
+			GROUP BY kind COLLATE NOCASE
 			ORDER BY MAX(occurred_at) DESC, MAX(id) DESC LIMIT 4`
 		args = append(args, *itemID)
 	}
