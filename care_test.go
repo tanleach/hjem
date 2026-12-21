@@ -78,6 +78,39 @@ func TestCareShortcutsAndRefresh(t *testing.T) {
 	if strings.Count(car, `name="kind" value="Oil change"`) != 1 || !strings.Contains(car, `value="Tire rotation"`) {
 		t.Fatal("missing vehicle buttons")
 	}
+	post("/items/3/buttons", url.Values{"buttons": {"Oil change", "", "Log mileage"}, "ask_2": {"on"}}, 303)
+	car = get("/items/3", "").Body.String()
+	for _, want := range []string{`name="kind" value="Oil change"`, `name="prompt" value="Log mileage"`, `name="ask_1" checked`} {
+		if !strings.Contains(car, want) {
+			t.Fatalf("missing shortcut setting %s", want)
+		}
+	}
+	form := post("/events", url.Values{"item": {"3"}, "prompt": {"Log mileage"}}, 200).Body.String()
+	for _, want := range []string{`name="reading"`, `name="kind" value="Log mileage"`, `name="item" value="3"`, `href="/items/3#quick-log-heading">Cancel`} {
+		if !strings.Contains(form, want) {
+			t.Fatalf("missing mileage field %s", want)
+		}
+	}
+	entry := url.Values{"item": {"3"}, "kind": {"Log mileage"}, "reading": {"  "}, "notes": {"Fill-up"}, "save_value": {"1"}}
+	post("/events", entry, 422)
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM events`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("prompt or empty reading created an event: %d (%v)", count, err)
+	}
+	entry.Set("reading", "42,100 mi")
+	post("/events", entry, 303)
+	car = get("/items/3", "").Body.String()
+	if !strings.Contains(car, "42,100 mi") || !strings.Contains(car, "Fill-up") {
+		t.Fatal("missing mileage reading or notes")
+	}
+	post("/items/1/buttons", url.Values{"buttons": {"Temperature"}, "ask_0": {"on"}}, 303)
+	if !strings.Contains(get("/quick-add?child=1", "").Body.String(), `name="prompt" value="Temperature"`) {
+		t.Fatal("missing child value shortcut")
+	}
+	careForm := post("/quick-add", url.Values{"item": {"1"}, "prompt": {"Temperature"}, "when": {"2025-01-01T09:00"}}, 200).Body.String()
+	if !strings.Contains(careForm, `action="/quick-add"`) || !strings.Contains(careForm, `name="when" value="2025-01-01T09:00"`) {
+		t.Fatal("value prompt lost care destination or time")
+	}
 	post("/items/1/buttons", url.Values{"buttons": {"Tummy time\nFeeding\nSleep started\nWoke up"}, "return": {"care"}}, 303)
 	const pathCare = "/quick-add?child=1"
 	first := get(pathCare, "initial")

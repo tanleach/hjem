@@ -59,6 +59,22 @@
     </header>
     {{with .Error}}<p class="error" role="alert">{{.}}</p>{{end}}
 
+    {{if eq .View "quick-value"}}
+      <form class="editor form-card" method="post" action="{{if .ValueCare}}/quick-add{{else}}/events{{end}}">
+        <strong>{{.Item.Name}}</strong>
+        <input type="hidden" name="item" value="{{.Item.ID}}">
+        <input type="hidden" name="kind" value="{{.Event.Kind}}">
+        <input type="hidden" name="save_value" value="1">
+        <input type="hidden" name="when" value="{{.When}}">
+        <label>Value <input name="reading" maxlength="100" placeholder="e.g. 42,100 mi" required autofocus></label>
+        <label>Notes (optional) <textarea name="notes" maxlength="4000" rows="2">{{.Event.Notes}}</textarea></label>
+        <div class="actions">
+          <button class="primary" type="submit">Save entry</button>
+          <a href="{{if .ValueCare}}/quick-add?child={{.Item.ID}}{{else}}/items/{{.Item.ID}}#quick-log-heading{{end}}">Cancel</a>
+        </div>
+      </form>
+    {{end}}
+
     {{if eq .View "quick-add"}}
       <div class="quick-add-layout">
       <section class="form-card" aria-labelledby="care-heading">
@@ -121,7 +137,11 @@
                 {{$buttons := index $.CareButtons .ID}}
                 <div data-care-buttons="{{.ID}}"{{if ne .ID $.ItemSelection}} hidden{{end}}>
                   <div class="care-buttons">
-                    {{range $buttons.Main}}<button name="kind" value="{{.}}" type="submit">{{.}}</button>{{end}}
+                    {{$set := index $.QuickButtons .ID}}
+                    {{range $buttons.Main}}
+                      {{if index $set.Ask .}}<button name="prompt" value="{{.}}" type="submit">{{.}}…</button>
+                      {{else}}<button name="kind" value="{{.}}" type="submit">{{.}}</button>{{end}}
+                    {{end}}
                     {{with $buttons.Bottle.ID}}
                       <button name="repeat_bottle" value="{{.}}:{{$buttons.Bottle.Reading}}" type="submit">Repeat {{$buttons.Bottle.Reading}}</button>
                     {{end}}
@@ -399,19 +419,27 @@
         {{if not .Item.Archived}}
           <section class="quick-log" aria-labelledby="quick-log-heading">
             <h2 id="quick-log-heading">Quick log</h2>
+            {{$set := index .QuickButtons .Item.ID}}
             {{if .RecentKinds}}
-            <p class="muted">Tap an event type to log it now.</p>
+            <p class="muted">Tap to log now. Buttons ending in … ask for a value first.</p>
             <form class="actions" method="post" action="/events">
               <input type="hidden" name="item" value="{{.Item.ID}}">
-              {{range .RecentKinds}}<button type="submit" name="kind" value="{{.}}">{{.}}</button>{{end}}
+              {{range .RecentKinds}}
+                {{if index $set.Ask .}}<button type="submit" name="prompt" value="{{.}}">{{.}}…</button>
+                {{else}}<button type="submit" name="kind" value="{{.}}">{{.}}</button>{{end}}
+              {{end}}
             </form>
             {{end}}
             <details class="care-more">
               <summary>Customize buttons</summary>
               <form method="post" action="/items/{{.Item.ID}}/buttons">
-                <label>Event types, one per line (up to 12)
-                  <textarea name="buttons" rows="5" placeholder="Enter event types in the order you want">{{buttonText (index .QuickButtons .Item.ID)}}</textarea>
-                </label>
+                <p>Enter up to 12 event types in display order. Check <strong>Ask for a value</strong> for readings like mileage.</p>
+                {{range $i, $kind := buttonRows $set}}
+                  <div class="shortcut-row">
+                    <input name="buttons" aria-label="Event type {{ $i }}" maxlength="80" value="{{$kind}}" placeholder="Event type">
+                    <label class="check"><input type="checkbox" name="ask_{{$i}}"{{if index $set.Ask $kind}} checked{{end}}> Ask for a value</label>
+                  </div>
+                {{end}}
                 <p class="muted">Leave blank to restore automatic buttons. Changes apply on all devices.</p>
                 <div class="actions">
                   <button type="submit">Save buttons</button>

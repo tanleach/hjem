@@ -15,8 +15,13 @@ var errDuplicateCare = errors.New("possible duplicate care entry")
 
 var standardCareKinds = []string{"Feeding", "Wet diaper", "Dirty diaper", "Wet + dirty diaper", "Sleep started", "Woke up", "Bath"}
 
-func (db *store) quickButtons(ctx context.Context, itemID int64) (map[int64][]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT b.item_id, b.kind FROM quick_buttons b
+type quickButtons struct {
+	Kinds []string
+	Ask   map[string]bool
+}
+
+func (db *store) quickButtons(ctx context.Context, itemID int64) (map[int64]quickButtons, error) {
+	rows, err := db.QueryContext(ctx, `SELECT b.item_id, b.kind, b.ask_value FROM quick_buttons b
 		JOIN items i ON i.id = b.item_id WHERE i.archived = 0 AND
 		(b.item_id = ? OR (? = 0 AND i.kind = 'Child' COLLATE NOCASE))
 		ORDER BY b.item_id, b.position`, itemID, itemID)
@@ -24,14 +29,21 @@ func (db *store) quickButtons(ctx context.Context, itemID int64) (map[int64][]st
 		return nil, err
 	}
 	defer rows.Close()
-	buttons := make(map[int64][]string)
+	buttons := make(map[int64]quickButtons)
 	for rows.Next() {
 		var id int64
 		var kind string
-		if err := rows.Scan(&id, &kind); err != nil {
+		var ask bool
+		if err := rows.Scan(&id, &kind, &ask); err != nil {
 			return nil, err
 		}
-		buttons[id] = append(buttons[id], kind)
+		set := buttons[id]
+		set.Kinds = append(set.Kinds, kind)
+		if set.Ask == nil {
+			set.Ask = make(map[string]bool)
+		}
+		set.Ask[kind] = ask
+		buttons[id] = set
 	}
 	return buttons, rows.Err()
 }
@@ -43,7 +55,13 @@ func (a *app) saveQuickButtons(w http.ResponseWriter, r *http.Request) {
 	}
 	var kinds []string
 	seen := make(map[string]bool)
-	for _, line := range strings.Split(field(r, "buttons"), "\n") {
+	ask := make(map[string]bool)
+	lines := r.PostForm["buttons"]
+	if len(lines) == 1 {
+		// Older open pages submit one multiline field.
+		lines = strings.Split(lines[0], "\n")
+	}
+	for i, line := range lines {
 		kind := strings.TrimSpace(line)
 		key := strings.ToLower(kind)
 		if kind == "" || seen[key] {
@@ -54,6 +72,7 @@ func (a *app) saveQuickButtons(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		seen[key] = true
+		ask[kind] = r.PostForm.Has("ask_" + strconv.Itoa(i))
 		kinds = append(kinds, kind)
 	}
 	if len(kinds) > 12 {
@@ -77,7 +96,7 @@ func (a *app) saveQuickButtons(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for n, kind := range kinds {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO quick_buttons(item_id, position, kind) VALUES (?, ?, ?)`, id, n, kind); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO quick_buttons(item_id, position, kind, ask_value) VALUES (?, ?, ?, ?)`, id, n, kind, ask[kind]); err != nil {
 			fail(w, err)
 			return
 		}
@@ -98,15 +117,16 @@ type careButtons struct {
 	Bottle     event
 }
 
-func buttonsForCare(custom []string, state *careSleep) careButtons {
+func buttonsForCare(set quickButtons, state *careSleep) careButtons {
 	var buttons careButtons
+	custom := set.Kinds
 	chosen := make(map[string]bool)
 	if len(custom) == 0 {
 		custom = standardCareKinds
 	}
 	for _, kind := range custom {
 		key := strings.ToLower(kind)
-		if state != nil && (key == "sleep started" || key == "woke up") {
+		if state != nil && !set.Ask[kind] && (key == "sleep started" || key == "woke up") {
 			kind = "Sleep started"
 			if state.Asleep {
 				kind = "Woke up"

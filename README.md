@@ -56,7 +56,10 @@ networks and the public internet.
    useful, a past time, title, reading, or notes. A blank time means now.
 3. On the item's timeline, tap a **Quick log** button to repeat a recent event
    type now. **Customize buttons** lets you save up to 12 event types in order,
-   one per line. This list is shared across devices and also appears on the
+   one per row. Select **Ask for a value** for buttons like **Log mileage**.
+   Tap **Log mileage…**, enter a reading such as `42,100 mi` and optional notes,
+   then choose **Save entry**. Cancel leaves the timeline unchanged.
+   This list is shared across devices and also appears on the
    Children page for that child. Save a blank list to restore automatic buttons.
 4. Use **Household only** for events that don't belong to a tracked item. Filter
    the timeline by item, event type, or an inclusive date range. Search by

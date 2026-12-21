@@ -103,7 +103,7 @@ type eventFilter struct {
 
 const pageSize = 50
 const childItemKind = "Child"
-const schemaVersion = 7
+const schemaVersion = 8
 
 func connect(path, mode string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
@@ -233,6 +233,13 @@ func migrate(db *sql.DB) error {
 				UNIQUE (item_id, kind)
 			);
 			PRAGMA user_version = 7;`); err != nil {
+			return err
+		}
+		fallthrough
+	case 7:
+		if _, err := tx.Exec(`
+			ALTER TABLE quick_buttons ADD COLUMN ask_value INTEGER NOT NULL DEFAULT 0;
+			PRAGMA user_version = 8;`); err != nil {
 			return err
 		}
 	case schemaVersion:

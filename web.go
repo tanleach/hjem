@@ -45,7 +45,8 @@ type page struct {
 	Event                    event
 	Events                   []event
 	Kinds, RecentKinds       []string
-	QuickButtons             map[int64][]string
+	QuickButtons             map[int64]quickButtons
+	ValueCare                bool
 	CareButtons              map[int64]careButtons
 	Insights                 map[int64][]careDay
 	DuplicateID              int64
@@ -111,8 +112,12 @@ func groupItems(items []item) []itemGroup {
 
 func newApp(db *store, location *time.Location) *app {
 	tmpl := template.New("page.html").Funcs(template.FuncMap{
-		"isChild":    func(kind string) bool { return strings.EqualFold(kind, childItemKind) },
-		"buttonText": func(kinds []string) string { return strings.Join(kinds, "\n") },
+		"isChild": func(kind string) bool { return strings.EqualFold(kind, childItemKind) },
+		"buttonRows": func(set quickButtons) [12]string {
+			var rows [12]string
+			copy(rows[:], set.Kinds)
+			return rows
+		},
 		"when": func(epoch int64) string {
 			return time.Unix(epoch, 0).In(location).Format("Jan 2, 2006, 3:04 PM MST")
 		},
@@ -304,7 +309,7 @@ func (a *app) timeline(w http.ResponseWriter, r *http.Request) {
 				fail(w, err)
 				return
 			}
-			data.RecentKinds = data.QuickButtons[id]
+			data.RecentKinds = data.QuickButtons[id].Kinds
 			if len(data.RecentKinds) == 0 {
 				data.RecentKinds, err = a.db.eventKinds(ctx, &id)
 				if err != nil {
@@ -1032,6 +1037,29 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.ItemSelection = selection
+	prompt := field(r, "prompt")
+	if id == 0 && selection > 0 && (prompt != "" || (r.PostForm.Has("save_value") && data.Event.Reading == "")) {
+		item, err := a.db.getItem(ctx, selection)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if item.Archived || (quickAdd && !strings.EqualFold(item.Kind, childItemKind)) {
+			http.Error(w, "Choose an active item.", http.StatusConflict)
+			return
+		}
+		data.View, data.Item, data.ValueCare = "quick-value", item, quickAdd
+		status := http.StatusOK
+		if prompt != "" {
+			data.Event.Kind = prompt
+		} else {
+			data.Error = "Enter a value."
+			status = http.StatusUnprocessableEntity
+		}
+		data.Title = data.Event.Kind
+		a.render(w, r, status, data)
+		return
+	}
 	draft := data.Event
 	draft.ItemID = sql.NullInt64{Int64: selection, Valid: selection != 0}
 	if previous.ID != 0 && data.When == a.localTimestamp(previous.OccurredAt) {
