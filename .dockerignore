@@ -2,6 +2,7 @@
 !go.mod
 !go.sum
 !main.go
+!care.go
 !growth.go
 !maintenance.go
 !mcp.go

@@ -189,6 +189,18 @@ textarea { resize: vertical; }
 .event-item { font-size: .85rem; }
 .care-buttons { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .65rem; }
 .care-buttons button { min-height: 3rem; }
+.care-more, .care-trends { margin-top: .8rem; }
+.care-more[open] summary, .care-trends summary { margin-bottom: .6rem; }
+.customize-link { display: inline-block; margin-top: .6rem; font-size: .85rem; }
+#care-live[data-live="true"] { color: var(--accent); }
+.care-trends:not(:has(.show-month:checked)) tbody tr:nth-child(n+8) { display: none; }
+.care-trends .ledger-table { width: max-content; min-width: 100%; font-variant-numeric: tabular-nums; }
+.care-trends .ledger-table td { width: auto; white-space: nowrap; }
+.care-trends .ledger-table :is(td, th):first-child { position: sticky; left: 0; background: var(--surface); }
+.care-trends .ledger-scroll { max-height: 24rem; }
+.care-trends .ledger-table th { position: sticky; top: 0; background: var(--soft-accent); }
+.care-trends .ledger-table th:first-child { z-index: 1; }
+#care-overview { min-width: 0; }
 .feeding-details { margin-top: 1rem; }
 .feeding-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; margin-top: .65rem; }
 .feeding-options fieldset { min-width: 0; margin: 0; padding: .7rem; border: 1px solid var(--line); border-radius: var(--radius); }

@@ -62,7 +62,28 @@
     {{if eq .View "quick-add"}}
       <div class="quick-add-layout">
       <section class="form-card" aria-labelledby="care-heading">
-        <h2 id="care-heading">Log care</h2>
+        <div class="entry-heading">
+          <h2 id="care-heading">Log care</h2>
+          {{if .Children}}<small id="care-live" class="muted" role="status"></small>{{end}}
+        </div>
+        {{if .DuplicateID}}
+          <div class="quick-confirmation" role="alert">
+            <strong>Possible duplicate</strong>
+            <p>{{.Duplicate.Kind}}{{with .Duplicate.Reading}} · {{.}}{{end}} was already logged for
+              {{range .Children}}{{if eq .ID $.ItemSelection}}{{.Name}}{{end}}{{end}}
+              within a minute of this time. Nothing was added.</p>
+            <form method="post" action="/quick-add" class="actions">
+              <input type="hidden" name="item" value="{{.ItemSelection}}">
+              <input type="hidden" name="kind" value="{{.Duplicate.Kind}}">
+              <input type="hidden" name="reading" value="{{.Duplicate.Reading}}">
+              <input type="hidden" name="when" value="{{.When}}">
+              <input type="hidden" name="title" value="{{.Duplicate.Title}}">
+              <input type="hidden" name="notes" value="{{.Duplicate.Notes}}">
+              <button type="submit" name="confirm_duplicate" value="{{.DuplicateID}}">Log anyway</button>
+              <a href="{{careDayURL "" .ItemSelection}}">Cancel</a>
+            </form>
+          </div>
+        {{end}}
         {{if .CareUndone}}
           <p class="quick-confirmation" role="status">Care log undone.</p>
         {{end}}
@@ -95,9 +116,31 @@
               <input type="datetime-local" name="when" value="{{.When}}" aria-describedby="quick-time-help">
             </label>
             <p id="quick-time-help">Leave blank to use the time you tap an activity.</p>
-            <div class="care-buttons">
-              {{range .Kinds}}<button name="kind" value="{{.}}" type="submit">{{.}}</button>{{end}}
+            <div id="care-shortcuts" hidden>
+              {{range .Children}}
+                {{$buttons := index $.CareButtons .ID}}
+                <div data-care-buttons="{{.ID}}"{{if ne .ID $.ItemSelection}} hidden{{end}}>
+                  <div class="care-buttons">
+                    {{range $buttons.Main}}<button name="kind" value="{{.}}" type="submit">{{.}}</button>{{end}}
+                    {{with $buttons.Bottle.ID}}
+                      <button name="repeat_bottle" value="{{.}}:{{$buttons.Bottle.Reading}}" type="submit">Repeat {{$buttons.Bottle.Reading}}</button>
+                    {{end}}
+                  </div>
+                  {{if $buttons.More}}
+                    <details class="care-more">
+                      <summary>Other activities</summary>
+                      <div class="care-buttons">
+                        {{range $buttons.More}}<button name="kind" value="{{.}}" type="submit">{{.}}</button>{{end}}
+                      </div>
+                    </details>
+                  {{end}}
+                  <a class="customize-link" href="/items/{{.ID}}#quick-log-heading">Customize buttons</a>
+                </div>
+              {{end}}
             </div>
+            <noscript><div class="care-buttons">
+              {{range .Kinds}}<button name="kind" value="{{.}}" type="submit">{{.}}</button>{{end}}
+            </div></noscript>
             <details class="feeding-details"{{if .Feeding.Method}} open{{end}}>
               <summary>Feeding details</summary>
               <div class="feeding-options">
@@ -174,7 +217,7 @@
         {{end}}
       </section>
       {{if .Children}}
-        <section class="form-card" aria-labelledby="care-day-heading">
+        <section class="form-card" id="care-overview" aria-labelledby="care-day-heading">
           <h2 id="care-day-heading">{{if .CareToday}}Today <small>· {{.CareDate.Format "Jan 2"}}</small>{{else}}{{.CareDate.Format "Mon, Jan 2, 2006"}}{{end}}</h2>
           <form class="care-date-form" action="/quick-add" method="get">
             <input type="hidden" name="child" id="care-date-child" value="{{.ItemSelection}}">
@@ -184,12 +227,15 @@
             <button type="submit">View day</button>
           </form>
           <nav class="care-date-nav" aria-label="Care dates">
-            {{with .CarePrevious}}<a href="{{careDayURL . $.ItemSelection}}" data-care-date-link>← Previous day</a>{{end}}
+            {{with .CarePrevious}}<a href="{{careDayURL . $.ItemSelection}}" data-care-date-link>← {{if $.CareToday}}Yesterday{{else}}Previous day{{end}}</a>{{end}}
             {{with .CareNext}}<a href="{{careDayURL . $.ItemSelection}}" data-care-date-link>Next day →</a>{{end}}
             {{if not .CareToday}}<a href="{{careDayURL "" .ItemSelection}}" data-care-date-link>Today</a>{{end}}
           </nav>
           {{range .Children}}
             {{$summary := index $.CareSummaries .ID}}
+            {{$childID := .ID}}
+            {{$days := index $.Insights .ID}}
+            {{$stats := index $days 0}}
             <div data-care-summary="{{.ID}}"{{if ne .ID $.ItemSelection}} hidden{{end}}>
               <p class="muted">{{.Name}}</p>
               <dl class="care-summary">
@@ -203,16 +249,18 @@
                     <dd>No feed logged</dd>
                   {{end}}
                   <dd class="muted">Feeds{{if $.CareToday}} today{{end}}: {{with $feed}}{{.Today}}{{else}}0{{end}}</dd>
+                  <dd class="muted">Bottle total: {{$stats.BottleTotal}}</dd>
                 </div>
                 <div>
                   {{$diaper := $summary.Diaper}}
                   <dt>Last diaper change</dt>
                   <dd>{{if and $diaper (or $.CareToday $diaper.Today)}}{{$diaper.Kind}} · <time datetime="{{iso $diaper.OccurredAt}}">{{when $diaper.OccurredAt}}</time>{{if $.CareToday}} <small>({{ago $.SummaryTime $diaper.OccurredAt}})</small>{{end}}{{else}}No diaper change logged{{end}}</dd>
                   <dd class="muted">Diaper changes{{if $.CareToday}} today{{end}}: {{with $diaper}}{{.Today}}{{else}}0{{end}}</dd>
+                  <dd class="muted">Wet: {{$stats.Wet}} · Dirty: {{$stats.Dirty}}</dd>
                 </div>
-                {{if $.CareToday}}
                 <div>
                   <dt>Sleep</dt>
+                  {{if $.CareToday}}
                   {{with $summary.Sleep}}
                     <dd>
                       {{if .Asleep}}Asleep{{else}}Awake{{end}} since <time datetime="{{iso .Since}}">{{when .Since}}</time>
@@ -224,9 +272,30 @@
                   {{else}}
                     <dd>No sleep or wake logged</dd>
                   {{end}}
+                  {{end}}
+                  <dd>Total sleep: {{$stats.SleepTotal}}</dd>
+                  {{with $stats.Longest}}<dd class="muted">Longest sleep: {{duration .}}</dd>{{end}}
                 </div>
-                {{end}}
               </dl>
+              <details class="care-trends">
+                <summary>Care insights · 7 or 30 days</summary>
+                <label class="check"><input type="checkbox" class="show-month"> Show 30 days</label>
+                <div class="ledger-scroll" tabindex="0" role="region" aria-label="Daily care totals">
+                  <table class="ledger-table">
+                    <thead><tr><th>Day</th><th>Feeds</th><th>Bottles</th><th>Changes</th><th>Wet</th><th>Dirty</th><th>Sleep</th><th>Longest</th></tr></thead>
+                    <tbody>
+                      {{range $days}}
+                        <tr>
+                          <td><a href="{{careDayURL (.Date.Format "2006-01-02") $childID}}">{{.Date.Format "Jan 2"}}</a></td>
+                          <td>{{.Feeds}}</td><td>{{.BottleTotal}}</td><td>{{.Changes}}</td><td>{{.Wet}}</td><td>{{.Dirty}}</td>
+                          <td>{{.SleepTotal}}</td><td>{{with .Longest}}{{duration .}}{{else}}—{{end}}</td>
+                        </tr>
+                      {{end}}
+                    </tbody>
+                  </table>
+                </div>
+                <p class="muted">Combined changes count once and appear in both wet and dirty totals. Sleep is split at midnight. — means no measured amount or duration.</p>
+              </details>
             </div>
           {{end}}
           <p id="care-summary-prompt" class="muted">Choose a child to see their activity.</p>
@@ -234,6 +303,7 @@
       {{end}}
       </div>
       {{if .Children}}
+        <div id="care-records">
         <section class="care-timeline" aria-labelledby="growth-heading">
           <h2 id="growth-heading">Growth</h2>
           {{range .Children}}
@@ -315,6 +385,7 @@
           {{end}}
           <p id="care-history-prompt" class="muted">Choose a child to see their care timeline.</p>
         </section>
+        </div>
       {{end}}
     {{end}}
 
@@ -325,14 +396,31 @@
           <a class="button" href="/items/{{.Item.ID}}/edit">Edit item</a>
           {{if not .Item.Archived}}<a class="button" href="/maintenance/new?item={{.Item.ID}}">Set maintenance reminder</a>{{end}}
         </div>
-        {{if .RecentKinds}}
+        {{if not .Item.Archived}}
           <section class="quick-log" aria-labelledby="quick-log-heading">
             <h2 id="quick-log-heading">Quick log</h2>
-            <p class="muted">Tap a recent event type to log it now.</p>
+            {{if .RecentKinds}}
+            <p class="muted">Tap an event type to log it now.</p>
             <form class="actions" method="post" action="/events">
               <input type="hidden" name="item" value="{{.Item.ID}}">
               {{range .RecentKinds}}<button type="submit" name="kind" value="{{.}}">{{.}}</button>{{end}}
             </form>
+            {{end}}
+            <details class="care-more">
+              <summary>Customize buttons</summary>
+              <form method="post" action="/items/{{.Item.ID}}/buttons">
+                <label>Event types, one per line (up to 12)
+                  <textarea name="buttons" rows="5" placeholder="Enter event types in the order you want">{{buttonText (index .QuickButtons .Item.ID)}}</textarea>
+                </label>
+                <p class="muted">Leave blank to restore automatic buttons. Changes apply on all devices.</p>
+                <div class="actions">
+                  <button type="submit">Save buttons</button>
+                  {{if and (not .HideChildren) (isChild .Item.Kind)}}
+                    <button type="submit" name="return" value="care">Save and return to Children</button>
+                  {{end}}
+                </div>
+              </form>
+            </details>
           </section>
         {{end}}
         <section id="relationships" aria-labelledby="relationships-heading">

@@ -54,8 +54,10 @@ networks and the public internet.
    sidebar to browse tracked items.
 2. Open its timeline and choose **Log event**. Enter an event type and, if
    useful, a past time, title, reading, or notes. A blank time means now.
-3. On the item's timeline, tap a **Quick log** button to record one of its recent
-   event types again with the current time.
+3. On the item's timeline, tap a **Quick log** button to repeat a recent event
+   type now. **Customize buttons** lets you save up to 12 event types in order,
+   one per line. This list is shared across devices and also appears on the
+   Children page for that child. Save a blank list to restore automatic buttons.
 4. Use **Household only** for events that don't belong to a tracked item. Filter
    the timeline by item, event type, or an inclusive date range. Search by
    keyword in item names, event types, titles, notes, and readings.
@@ -90,10 +92,22 @@ past entries. Only active items with the **Child** type appear here.
 
 Choose a child and tap an activity to log it. Leave **Activity time** blank to
 use the current time. Tap **Undo** on the latest save confirmation within ten
-minutes to remove an accidental entry that hasn't been edited. The **Today** panel shows the latest feed, diaper change,
-and sleep or wake entry, plus today's feed and diaper counts.
+minutes to remove an accidental entry that hasn't been edited. If the same
+child, activity and details are logged within a minute, choose **Log anyway**
+to keep both or **Cancel** to leave the original entry alone.
+
+With JavaScript enabled, the visible Children page checks for changes every
+10 seconds and refreshes the summaries and timeline while preserving your
+draft. **Today** shows the latest feed, diaper change and sleep state, plus
+measured bottle volume, wet and dirty counts, total sleep and longest sleep.
+Open **Care insights** for 7 or 30 days ending on the review date. Combined
+diapers count as one change and contribute to both wet and dirty totals.
+
+The sleep shortcut suggests **Woke up** or **Sleep started** based on the
+current state. **Other activities** keeps the alternate action available.
 Tap **Feeding** to log in one step, or open **Feeding details** to log a bottle
-with an optional amount or nursing with the side. Details appear in the care timeline.
+with an optional amount or nursing with the side. **Repeat Bottle** logs the
+last measured bottle amount shown on the button for the selected child.
 Open **Growth measurements** to log weight in pounds and ounces or height in
 feet and inches. You can also use ounces, inches, kilograms, or centimeters
 on their own. The **Growth** panel keeps the recorded units on the latest

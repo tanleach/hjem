@@ -103,7 +103,7 @@ type eventFilter struct {
 
 const pageSize = 50
 const childItemKind = "Child"
-const schemaVersion = 6
+const schemaVersion = 7
 
 func connect(path, mode string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
@@ -219,6 +219,20 @@ func migrate(db *sql.DB) error {
 				DELETE FROM care_undo WHERE event_id = OLD.id;
 			END;
 			PRAGMA user_version = 6;`); err != nil {
+			return err
+		}
+		fallthrough
+	case 6:
+		if _, err := tx.Exec(`
+			ALTER TABLE events ADD COLUMN care_log INTEGER NOT NULL DEFAULT 0;
+			CREATE TABLE quick_buttons (
+				item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+				position INTEGER NOT NULL,
+				kind TEXT NOT NULL COLLATE NOCASE,
+				PRIMARY KEY (item_id, position),
+				UNIQUE (item_id, kind)
+			);
+			PRAGMA user_version = 7;`); err != nil {
 			return err
 		}
 	case schemaVersion:
@@ -450,7 +464,7 @@ func (db *store) careEventsForDay(ctx context.Context, from, until int64) (map[i
 		FROM events e JOIN items i ON i.id = e.item_id
 		WHERE i.archived = 0 AND i.kind = ? COLLATE NOCASE
 			AND e.occurred_at >= ? AND e.occurred_at < ?
-			AND lower(e.kind) IN ('feeding', `+diaperCareKinds+`, 'sleep started', 'woke up', 'bath', `+growthCareKinds+`)
+			AND (e.care_log = 1 OR lower(e.kind) IN ('feeding', `+diaperCareKinds+`, 'sleep started', 'woke up', 'bath', `+growthCareKinds+`))
 		ORDER BY e.occurred_at DESC, e.id DESC`, childItemKind, from, until)
 	if err != nil {
 		return nil, err
@@ -674,12 +688,15 @@ func (db *store) saveEvent(ctx context.Context, value event, childOnly bool) (in
 }
 
 func insertEvent(ctx context.Context, db sqlExecutor, value event, childOnly bool) (int64, error) {
-	result, err := db.ExecContext(ctx, `INSERT INTO events(item_id, kind, occurred_at, title, notes, reading)
-		SELECT ?, ?, ?, ?, ?, ?
+	result, err := db.ExecContext(ctx, `INSERT INTO events(item_id, kind, occurred_at, title, notes, reading, care_log)
+		SELECT ?, ?, ?, ?, ?, ?, ? OR EXISTS (
+			SELECT 1 FROM quick_buttons b JOIN items i ON i.id = b.item_id
+			WHERE b.item_id = ? AND b.kind = ? AND i.kind = 'Child' COLLATE NOCASE
+		)
 		WHERE NOT ? OR EXISTS (
 			SELECT 1 FROM items WHERE id = ? AND archived = 0 AND kind = ? COLLATE NOCASE
 		)`, value.ItemID, value.Kind, value.OccurredAt, value.Title, value.Notes, value.Reading,
-		childOnly, value.ItemID, childItemKind)
+		childOnly, value.ItemID, value.Kind, childOnly, value.ItemID, childItemKind)
 	if err := changed(result, err); err != nil {
 		return 0, err
 	}
@@ -690,7 +707,7 @@ func (db *store) deleteEvent(ctx context.Context, id int64) error {
 	return changed(db.ExecContext(ctx, `DELETE FROM events WHERE id = ?`, id))
 }
 
-func (db *store) saveCareEvent(ctx context.Context, value event, previousToken, token string, now, expiresAt int64) (int64, error) {
+func (db *store) saveCareEvent(ctx context.Context, value event, previousToken, token string, now, expiresAt, confirmedID int64) (int64, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -699,6 +716,20 @@ func (db *store) saveCareEvent(ctx context.Context, value event, previousToken, 
 	id, err := insertEvent(ctx, tx, value, true)
 	if err != nil {
 		return 0, err
+	}
+	// Check after acquiring the write lock so simultaneous submissions cannot
+	// both pass the check. A warning rolls the tentative insert back.
+	var duplicate int64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM events WHERE item_id = ? AND id <> ?
+		AND kind = ? COLLATE NOCASE AND reading = ? AND title = ? AND notes = ?
+		AND occurred_at BETWEEN ? AND ? ORDER BY id DESC LIMIT 1`,
+		value.ItemID, id, value.Kind, value.Reading, value.Title, value.Notes,
+		value.OccurredAt-60, value.OccurredAt+60).Scan(&duplicate)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	if duplicate != 0 && duplicate != confirmedID {
+		return duplicate, errDuplicateCare
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM care_undo WHERE expires_at <= ? OR token = ?`, now, previousToken); err != nil {
 		return 0, err

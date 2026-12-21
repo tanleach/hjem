@@ -45,6 +45,11 @@ type page struct {
 	Event                    event
 	Events                   []event
 	Kinds, RecentKinds       []string
+	QuickButtons             map[int64][]string
+	CareButtons              map[int64]careButtons
+	Insights                 map[int64][]careDay
+	DuplicateID              int64
+	Duplicate                event
 	ItemSelection            int64
 	ItemUnavailable          bool
 	When                     string
@@ -106,6 +111,8 @@ func groupItems(items []item) []itemGroup {
 
 func newApp(db *store, location *time.Location) *app {
 	tmpl := template.New("page.html").Funcs(template.FuncMap{
+		"isChild":    func(kind string) bool { return strings.EqualFold(kind, childItemKind) },
+		"buttonText": func(kinds []string) string { return strings.Join(kinds, "\n") },
 		"when": func(epoch int64) string {
 			return time.Unix(epoch, 0).In(location).Format("Jan 2, 2006, 3:04 PM MST")
 		},
@@ -138,6 +145,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /items/{id}/edit", a.itemForm)
 	mux.HandleFunc("POST /items/{id}", a.saveItem)
 	mux.HandleFunc("POST /items/{id}/pin", a.pinItem)
+	mux.HandleFunc("POST /items/{id}/buttons", a.saveQuickButtons)
 	mux.HandleFunc("POST /items/{id}/archive", a.archiveItem)
 	mux.HandleFunc("POST /items/{id}/delete", a.deleteItem)
 	mux.HandleFunc("POST /items/{id}/relationships", a.addRelationship)
@@ -173,7 +181,7 @@ func (a *app) routes() http.Handler {
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		// Same-origin forms need a non-null Origin on HTTP, where Fetch Metadata may be absent.
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -184,7 +192,7 @@ func (a *app) routes() http.Handler {
 func (a *app) render(w http.ResponseWriter, r *http.Request, status int, data page) {
 	data.HideChildren = a.hideChildren
 	items := data.Items
-	if data.View != "event-form" && data.View != "items" {
+	if data.View != "event-form" && data.View != "items" && data.View != "quick-add" {
 		var err error
 		items, err = a.db.items(r.Context())
 		if err != nil {
@@ -291,10 +299,18 @@ func (a *app) timeline(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !data.Item.Archived {
-			data.RecentKinds, err = a.db.eventKinds(ctx, &id)
+			data.QuickButtons, err = a.db.quickButtons(ctx, id)
 			if err != nil {
 				fail(w, err)
 				return
+			}
+			data.RecentKinds = data.QuickButtons[id]
+			if len(data.RecentKinds) == 0 {
+				data.RecentKinds, err = a.db.eventKinds(ctx, &id)
+				if err != nil {
+					fail(w, err)
+					return
+				}
 			}
 			items, err := a.db.items(ctx)
 			if err != nil {
@@ -637,6 +653,21 @@ const (
 )
 
 func (a *app) quickAdd(w http.ResponseWriter, r *http.Request) {
+	// total_changes tracks this connection; data_version also sees commits from
+	// other connections (including MCP). Refresh relative times every minute.
+	if r.Header.Get("X-Care-Version") != "" {
+		var local, external int64
+		if err := a.db.QueryRowContext(r.Context(), `SELECT total_changes(), data_version FROM pragma_data_version`).Scan(&local, &external); err != nil {
+			fail(w, err)
+			return
+		}
+		version := fmt.Sprintf("%d:%d:%d", local, external, time.Now().Unix()/60)
+		w.Header().Set("X-Care-Version", version)
+		if r.Header.Get("X-Care-Version") == version {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
 	data := page{CareUndone: r.URL.Query().Get("undone") == "1", ItemSelection: rememberedCareChild(r)}
 	if query := r.URL.Query(); query.Has("child") {
 		data.ItemSelection, _ = strconv.ParseInt(query.Get("child"), 10, 64)
@@ -718,7 +749,7 @@ func (a *app) undoCare(w http.ResponseWriter, r *http.Request) {
 func (a *app) renderQuickAdd(w http.ResponseWriter, r *http.Request, status int, data page) {
 	data.View = "quick-add"
 	data.Title = "Children"
-	data.Kinds = []string{"Feeding", "Wet diaper", "Dirty diaper", "Wet + dirty diaper", "Sleep started", "Woke up", "Bath"}
+	data.Kinds = standardCareKinds
 	now := time.Now().In(a.location)
 	today := startOfDay(now)
 	day := today
@@ -749,18 +780,68 @@ func (a *app) renderQuickAdd(w http.ResponseWriter, r *http.Request, status int,
 		return
 	}
 	data.CareSummaries = summaries
-	history, err := a.db.careEventsForDay(ctx, from, until)
+	window := day.AddDate(0, 0, -29).Unix()
+	history, err := a.db.careEventsForDay(ctx, window, until)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	data.CareEvents = history
-	stretches, err := a.db.careStretchesForDay(ctx, from, until, now.Unix())
+	stretches, err := a.db.careStretchesForDay(ctx, window, until, now.Unix())
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	data.CareStretches = stretches
+	data.QuickButtons, err = a.db.quickButtons(ctx, 0)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	current := summaries
+	if !data.CareToday {
+		current, err = a.db.careSummaries(ctx, today.Unix(), now.Unix())
+		if err != nil {
+			fail(w, err)
+			return
+		}
+	}
+	data.CareButtons = make(map[int64]careButtons)
+	data.Insights = make(map[int64][]careDay)
+	data.CareEvents = make(map[int64][]event)
+	data.CareStretches = make(map[int64][]careStretch)
+	items, err := a.db.items(ctx)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	data.Items = items
+	for _, child := range items {
+		if child.Archived || !strings.EqualFold(child.Kind, childItemKind) {
+			continue
+		}
+		id := child.ID
+		buttons := buttonsForCare(data.QuickButtons[id], current[id].Sleep)
+		buttons.Bottle, err = a.db.latestBottle(ctx, id, now.Unix())
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		data.CareButtons[id] = buttons
+		data.Insights[id] = careDays(day, now.Unix(), history[id], stretches[id])
+		for _, e := range history[id] {
+			if e.OccurredAt >= from {
+				data.CareEvents[id] = append(data.CareEvents[id], e)
+			}
+		}
+		for _, s := range stretches[id] {
+			if s.End <= from {
+				continue
+			}
+			if s.Start < from {
+				s.Start, s.StartedEarlier, s.Seconds = from, true, s.End-from
+			}
+			data.CareStretches[id] = append(data.CareStretches[id], s)
+		}
+	}
 	growth, err := a.db.growthForChild(ctx, now.Unix())
 	if err != nil {
 		fail(w, err)
@@ -966,7 +1047,20 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 		}
 		draft.OccurredAt = when.Unix()
 	}
-	if data.Feeding.Method != "" {
+	if quickAdd && field(r, "repeat_bottle") != "" {
+		reading, err := a.db.repeatBottle(ctx, selection, field(r, "repeat_bottle"))
+		if err != nil {
+			var invalid validationError
+			if !errors.As(err, &invalid) {
+				fail(w, err)
+				return
+			}
+			data.Error = err.Error()
+			renderForm(w, r, http.StatusConflict, data)
+			return
+		}
+		draft.Kind, draft.Reading = "Feeding", reading
+	} else if data.Feeding.Method != "" {
 		reading, err := data.Feeding.reading()
 		if err != nil {
 			data.Error = err.Error()
@@ -988,9 +1082,13 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 	if quickAdd {
 		undoToken = rand.Text()
 	}
-	savedID, err := a.recordEvent(ctx, draft, undoToken, careUndoToken(r))
+	confirmedID, _ := strconv.ParseInt(field(r, "confirm_duplicate"), 10, 64)
+	savedID, err := a.recordEvent(ctx, draft, undoToken, careUndoToken(r), confirmedID)
 	var invalid validationError
 	switch {
+	case errors.Is(err, errDuplicateCare):
+		data.DuplicateID, data.Duplicate = savedID, draft
+		renderForm(w, r, http.StatusConflict, data)
 	case errors.As(err, &invalid):
 		data.Error = invalid.Error()
 		renderForm(w, r, http.StatusUnprocessableEntity, data)
@@ -1022,13 +1120,13 @@ type validationError string
 func (err validationError) Error() string { return string(err) }
 
 // recordEvent is the validation and persistence path for an event draft.
-func (a *app) recordEvent(ctx context.Context, draft event, undoToken, previousToken string) (int64, error) {
+func (a *app) recordEvent(ctx context.Context, draft event, undoToken, previousToken string, confirmedID int64) (int64, error) {
 	if err := validateEvent(draft); err != nil {
 		return 0, err
 	}
 	if undoToken != "" {
 		now := time.Now()
-		return a.db.saveCareEvent(ctx, draft, previousToken, undoToken, now.Unix(), now.Add(careUndoTTL).Unix())
+		return a.db.saveCareEvent(ctx, draft, previousToken, undoToken, now.Unix(), now.Add(careUndoTTL).Unix(), confirmedID)
 	}
 	return a.db.saveEvent(ctx, draft, false)
 }

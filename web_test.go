@@ -43,6 +43,7 @@ func TestUndoLatestCareLog(t *testing.T) {
 	fields := url.Values{"item": {strconv.FormatInt(child, 10)}, "kind": {"Feeding"}}
 	first := request(http.MethodPost, "/quick-add", fields)
 	firstCookies := first.Result().Cookies()
+	fields.Set("kind", "Wet diaper")
 	last := request(http.MethodPost, "/quick-add", fields, firstCookies...)
 	if first.Code != http.StatusSeeOther || last.Code != http.StatusSeeOther {
 		t.Fatalf("care saves failed: %d, %d", first.Code, last.Code)
