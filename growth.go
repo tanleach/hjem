@@ -4,21 +4,36 @@ import (
 	"context"
 	"fmt"
 	"html/template"
+	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // growthCareKinds lists the measurement event kinds charted on the Children page.
 const growthCareKinds = `'weight', 'height'`
+const growthChartLimit = 60
 
-var growthReadingRE = regexp.MustCompile(`(?i)^([0-9]+(?:[.,][0-9]+)?)\s*(kg|lb|cm|in)$`)
+var measurementUnits = map[string][]string{
+	"weight": {"lb", "oz", "kg"},
+	"height": {"ft", "in", "cm"},
+}
+
+var growthReadingRE = regexp.MustCompile(`(?i)^([0-9]+(?:[.,][0-9]+)?)\s*(kg|lb|oz|cm|in|ft)(?:\s+([0-9]+(?:[.,][0-9]+)?)\s*(oz|in))?$`)
+
+// Multipliers normalize weight to ounces and height to inches for comparisons.
+var growthFactors = map[string]float64{
+	"kg": 16 / 0.45359237, "lb": 16, "oz": 1,
+	"cm": 1 / 2.54, "ft": 12, "in": 1,
+}
 
 type growthPoint struct {
-	At     int64
-	Value  float64
-	Unit   string
-	Change string // delta from the previous measurement in the same unit
+	At      int64
+	Value   float64
+	Unit    string
+	Reading string
+	Change  string
 }
 
 type growthSeries struct {
@@ -32,17 +47,53 @@ type growthSummary struct {
 	Weight, Height *growthSeries
 }
 
-// parseGrowthReading accepts readings shaped like "9.2 kg" or "54,5 cm".
+type growthHistory struct {
+	recent []growthPoint
+	count  int
+}
+
+func (h *growthHistory) add(point growthPoint) {
+	if len(h.recent) < growthChartLimit {
+		h.recent = append(h.recent, point)
+	} else {
+		h.recent[h.count%growthChartLimit] = point
+	}
+	h.count++
+}
+
+func (h *growthHistory) series(label string) *growthSeries {
+	latest := h.recent
+	if h.count > growthChartLimit {
+		// The next slot to overwrite is the oldest retained point.
+		start := h.count % growthChartLimit
+		latest = append(slices.Clone(latest[start:]), latest[:start]...)
+	}
+	series := buildGrowthSeries(latest, label)
+	series.Count = h.count
+	return series
+}
+
+// parseGrowthReading returns compound readings in their smaller unit.
 func parseGrowthReading(reading string) (float64, string, bool) {
 	match := growthReadingRE.FindStringSubmatch(strings.TrimSpace(reading))
 	if match == nil {
 		return 0, "", false
 	}
 	value, err := strconv.ParseFloat(strings.ReplaceAll(match[1], ",", "."), 64)
-	if err != nil || value <= 0 {
+	unit := strings.ToLower(match[2])
+	if err != nil {
 		return 0, "", false
 	}
-	return value, strings.ToLower(match[2]), true
+	if match[3] != "" {
+		extra, err := strconv.ParseFloat(strings.ReplaceAll(match[3], ",", "."), 64)
+		minor := strings.ToLower(match[4])
+		if err != nil || (unit == "lb" && minor != "oz") || (unit == "ft" && minor != "in") ||
+			(unit != "lb" && unit != "ft") || extra >= growthFactors[unit] || math.Trunc(value) != value {
+			return 0, "", false
+		}
+		value, unit = value*growthFactors[unit]+extra, minor
+	}
+	return value, unit, value > 0 && !math.IsInf(value*growthFactors[unit], 0)
 }
 
 func (db *store) growthForChild(ctx context.Context, now int64) (map[int64]growthSummary, error) {
@@ -51,7 +102,7 @@ func (db *store) growthForChild(ctx context.Context, now int64) (map[int64]growt
 		FROM events e JOIN items i ON i.id = e.item_id
 		WHERE i.archived = 0 AND i.kind = ? COLLATE NOCASE AND e.occurred_at <= ?
 			AND lower(e.kind) IN (`+growthCareKinds+`)
-		ORDER BY e.item_id, e.occurred_at, e.id LIMIT 5000`, childItemKind, now)
+		ORDER BY e.item_id, e.occurred_at, e.id`, childItemKind, now)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +112,7 @@ func (db *store) growthForChild(ctx context.Context, now int64) (map[int64]growt
 		id   int64
 		kind string
 	}
-	points := make(map[key][]growthPoint)
+	histories := make(map[key]*growthHistory)
 	for rows.Next() {
 		var (
 			entry   key
@@ -71,8 +122,13 @@ func (db *store) growthForChild(ctx context.Context, now int64) (map[int64]growt
 		if err := rows.Scan(&entry.id, &entry.kind, &at, &reading); err != nil {
 			return nil, err
 		}
-		if value, unit, ok := parseGrowthReading(reading); ok {
-			points[entry] = append(points[entry], growthPoint{At: at, Value: value, Unit: unit})
+		if value, unit, ok := parseGrowthReading(reading); ok && slices.Contains(measurementUnits[entry.kind], unit) {
+			history := histories[entry]
+			if history == nil {
+				history = &growthHistory{}
+				histories[entry] = history
+			}
+			history.add(growthPoint{At: at, Value: value, Unit: unit, Reading: reading})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -80,13 +136,13 @@ func (db *store) growthForChild(ctx context.Context, now int64) (map[int64]growt
 	}
 
 	summaries := make(map[int64]growthSummary)
-	for entry, values := range points {
+	for entry, history := range histories {
 		summary := summaries[entry.id]
 		switch entry.kind {
 		case "weight":
-			summary.Weight = buildGrowthSeries(values, "Weight")
+			summary.Weight = history.series("Weight")
 		case "height":
-			summary.Height = buildGrowthSeries(values, "Height")
+			summary.Height = history.series("Height")
 		}
 		summaries[entry.id] = summary
 	}
@@ -99,40 +155,41 @@ func buildGrowthSeries(values []growthPoint, label string) *growthSeries {
 		return nil
 	}
 	series := &growthSeries{Latest: values[len(values)-1], Count: len(values)}
-	if len(values) > 60 {
-		values = values[len(values)-60:]
+	if len(values) > growthChartLimit {
+		values = values[len(values)-growthChartLimit:]
 	}
 	series.Chart = growthChartSVG(values, label)
 	if len(values) >= 2 {
 		previous := values[len(values)-2]
 		series.Previous = &previous
-		if previous.Unit == series.Latest.Unit {
-			series.Latest.Change = growthDelta(series.Latest.Value-previous.Value, series.Latest.Unit)
-		}
+		unit := series.Latest.Unit
+		series.Latest.Change = growthDelta(series.Latest.Value-previous.Value*(growthFactors[previous.Unit]/growthFactors[unit]), unit)
 	}
 	return series
 }
 
 func growthDelta(delta float64, unit string) string {
+	delta = math.Round(delta*100) / 100
 	sign := "+"
 	if delta < 0 {
-		sign, delta = "-", -delta
+		sign = "-"
 	}
-	return sign + strconv.FormatFloat(delta, 'g', 2, 64) + " " + unit
+	return sign + strconv.FormatFloat(math.Abs(delta), 'f', -1, 64) + " " + unit
 }
 
 func growthChartSVG(values []growthPoint, label string) template.HTML {
 	const width, height, pad = 320.0, 72.0, 10.0
-	minValue, maxValue := values[0].Value, values[len(values)-1].Value
-	for _, point := range values {
-		minValue, maxValue = min(minValue, point.Value), max(maxValue, point.Value)
-	}
-	xs, ys := make([]float64, len(values)), make([]float64, len(values))
+	normalized := make([]float64, len(values))
 	for i, point := range values {
+		normalized[i] = point.Value * growthFactors[point.Unit]
+	}
+	minValue, maxValue := slices.Min(normalized), slices.Max(normalized)
+	xs, ys := make([]float64, len(values)), make([]float64, len(values))
+	for i, value := range normalized {
 		xs[i] = pad + (width-2*pad)*float64(i)/float64(max(len(values)-1, 1))
 		ys[i] = height / 2
-		if maxValue > minValue {
-			ys[i] = height - pad - (height-2*pad)*(point.Value-minValue)/(maxValue-minValue)
+		if maxValue-minValue > 1e-6 {
+			ys[i] = height - pad - (height-2*pad)*((value-minValue)/(maxValue-minValue))
 		}
 	}
 	if len(values) == 1 {

@@ -63,12 +63,25 @@
       <div class="quick-add-layout">
       <section class="form-card" aria-labelledby="care-heading">
         <h2 id="care-heading">Log care</h2>
+        {{if .CareUndone}}
+          <p class="quick-confirmation" role="status">Care log undone.</p>
+        {{end}}
         {{if .Event.ID}}
-          <p class="quick-confirmation" role="status">
-            Logged <strong>{{.Event.Kind}}</strong>{{with .Event.ItemName}} for {{.}}{{end}}
-            at <time datetime="{{iso .Event.OccurredAt}}">{{when .Event.OccurredAt}}</time>{{with .Event.Reading}} · {{.}}{{end}}.
-            <a href="/events/{{.Event.ID}}/edit">Edit event</a>
-          </p>
+          <div class="quick-confirmation">
+            <p role="status">
+              Logged <strong>{{.Event.Kind}}</strong>{{with .Event.ItemName}} for {{.}}{{end}}
+              at <time datetime="{{iso .Event.OccurredAt}}">{{when .Event.OccurredAt}}</time>{{with .Event.Reading}} · {{.}}{{end}}.
+            </p>
+            <div class="actions">
+              <a href="/events/{{.Event.ID}}/edit">Edit event</a>
+              {{if .CanUndoCare}}
+                <form method="post" action="/quick-add/undo">
+                  <input type="hidden" name="child" id="care-undo-child" value="{{.ItemSelection}}">
+                  <button name="event" value="{{.Event.ID}}" type="submit">Undo</button>
+                </form>
+              {{end}}
+            </div>
+          </div>
         {{end}}
         {{if .Children}}
           <form method="post" action="/quick-add">
@@ -118,30 +131,38 @@
             <details class="feeding-details measurement-details"{{if .Measurement.Kind}} open{{end}}>
               <summary>Growth measurements</summary>
               <div class="feeding-options">
-                <fieldset>
+                <fieldset data-growth-unit="lb">
                   <legend>Weight</legend>
                   <div class="bottle-amount">
-                    <label>Value <input name="weight_value" inputmode="decimal" maxlength="12" value="{{if eq .Measurement.Kind "weight"}}{{.Measurement.Value}}{{end}}" placeholder="e.g. 9.2"></label>
+                    <label>Value <input name="weight_value" inputmode="decimal" maxlength="12" value="{{if eq .Measurement.Kind "weight"}}{{.Measurement.Value}}{{end}}"></label>
                     <label>Unit
                       <select name="weight_unit">
-                        <option value="kg">kg</option>
-                        <option value="lb"{{if and (eq .Measurement.Kind "weight") (eq .Measurement.Unit "lb")}} selected{{end}}>lb</option>
+                        <option value="lb">Pounds (lb)</option>
+                        <option value="oz"{{if and (eq .Measurement.Kind "weight") (eq .Measurement.Unit "oz")}} selected{{end}}>Ounces (oz)</option>
+                        <option value="kg"{{if and (eq .Measurement.Kind "weight") (eq .Measurement.Unit "kg")}} selected{{end}}>Kilograms (kg)</option>
                       </select>
                     </label>
                   </div>
+                  <label data-growth-extra>Extra ounces (optional, with lb)
+                    <input name="weight_extra" inputmode="decimal" maxlength="12" value="{{if eq .Measurement.Kind "weight"}}{{.Measurement.Extra}}{{end}}">
+                  </label>
                   <button name="measurement" value="weight" type="submit">Log weight</button>
                 </fieldset>
-                <fieldset>
+                <fieldset data-growth-unit="ft">
                   <legend>Height</legend>
                   <div class="bottle-amount">
-                    <label>Value <input name="height_value" inputmode="decimal" maxlength="12" value="{{if eq .Measurement.Kind "height"}}{{.Measurement.Value}}{{end}}" placeholder="e.g. 54"></label>
+                    <label>Value <input name="height_value" inputmode="decimal" maxlength="12" value="{{if eq .Measurement.Kind "height"}}{{.Measurement.Value}}{{end}}"></label>
                     <label>Unit
                       <select name="height_unit">
-                        <option value="cm">cm</option>
-                        <option value="in"{{if and (eq .Measurement.Kind "height") (eq .Measurement.Unit "in")}} selected{{end}}>in</option>
+                        <option value="in">Inches (in)</option>
+                        <option value="ft"{{if and (eq .Measurement.Kind "height") (eq .Measurement.Unit "ft")}} selected{{end}}>Feet (ft)</option>
+                        <option value="cm"{{if and (eq .Measurement.Kind "height") (eq .Measurement.Unit "cm")}} selected{{end}}>Centimeters (cm)</option>
                       </select>
                     </label>
                   </div>
+                  <label data-growth-extra>Extra inches (optional, with ft)
+                    <input name="height_extra" inputmode="decimal" maxlength="12" value="{{if eq .Measurement.Kind "height"}}{{.Measurement.Extra}}{{end}}">
+                  </label>
                   <button name="measurement" value="height" type="submit">Log height</button>
                 </fieldset>
               </div>
@@ -224,7 +245,7 @@
                     {{$series := .}}
                     <div class="growth-card">
                       <h3>Weight</h3>
-                      <p><strong>{{growthValue $series.Latest.Value $series.Latest.Unit}}</strong> · <time datetime="{{iso $series.Latest.At}}">{{when $series.Latest.At}}</time></p>
+                      <p><strong>{{$series.Latest.Reading}}</strong> · <time datetime="{{iso $series.Latest.At}}">{{when $series.Latest.At}}</time></p>
                       {{with $series.Latest.Change}}<p class="muted">{{.}} since <time datetime="{{iso $series.Previous.At}}">{{when $series.Previous.At}}</time></p>{{end}}
                       {{$series.Chart}}
                       <p class="muted">{{$series.Count}} measurement{{if ne $series.Count 1}}s{{end}}</p>
@@ -234,7 +255,7 @@
                     {{$series := .}}
                     <div class="growth-card">
                       <h3>Height</h3>
-                      <p><strong>{{growthValue $series.Latest.Value $series.Latest.Unit}}</strong> · <time datetime="{{iso $series.Latest.At}}">{{when $series.Latest.At}}</time></p>
+                      <p><strong>{{$series.Latest.Reading}}</strong> · <time datetime="{{iso $series.Latest.At}}">{{when $series.Latest.At}}</time></p>
                       {{with $series.Latest.Change}}<p class="muted">{{.}} since <time datetime="{{iso $series.Previous.At}}">{{when $series.Previous.At}}</time></p>{{end}}
                       {{$series.Chart}}
                       <p class="muted">{{$series.Count}} measurement{{if ne $series.Count 1}}s{{end}}</p>
@@ -360,10 +381,31 @@
         </section>
       {{end}}
 
+      {{if .Reminders}}
+        <section class="care-timeline" aria-labelledby="home-maintenance-heading">
+          <div class="entry-heading">
+            <h2 id="home-maintenance-heading">Maintenance due soon</h2>
+            <a href="/maintenance">View all reminders</a>
+          </div>
+          <ul class="entries">
+            {{range .Reminders}}
+              <li class="maintenance-entry">
+                <div class="entry-heading">
+                  <strong>{{.Kind}} · {{.ItemName}}</strong>
+                  <span class="event-kind" data-status="{{.Label}}">{{.Label}}</span>
+                </div>
+                <p>Due <time datetime="{{.Due.Format "2006-01-02"}}">{{.Due.Format "Jan 2, 2006"}}</time></p>
+                <a class="button" href="/maintenance/{{.ID}}/log">Log completion</a>
+              </li>
+            {{end}}
+          </ul>
+        </section>
+      {{end}}
       <section aria-labelledby="events-heading">
         <h2 id="events-heading">Events</h2>
         <form class="filters" method="get">
           <div class="filter-fields">
+            <label>Search events <input type="search" name="q" value="{{.Query}}" maxlength="160"></label>
             {{if not .Item.ID}}
               <label>Tracked item
                 <select name="item">

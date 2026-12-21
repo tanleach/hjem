@@ -81,6 +81,11 @@ func TestMaintenanceRemindersFollowEventHistory(t *testing.T) {
 		!strings.Contains(body, "Overdue") {
 		t.Fatalf("incorrect due date for the latest matching past event: %s", body)
 	}
+	home := request("GET", "/", nil, http.StatusOK)
+	if body := home.Body.String(); !strings.Contains(body, "Maintenance due soon") ||
+		!strings.Contains(body, `href="`+reminderURL+`/log"`) || !strings.Contains(body, "Overdue") {
+		t.Fatal("the home page did not show the overdue reminder and its completion link")
+	}
 
 	schedule.Set("period", "2")
 	schedule.Set("unit", "weeks")

@@ -14,21 +14,23 @@ import (
 
 func TestParseGrowthReading(t *testing.T) {
 	for _, tc := range []struct {
-		reading     string
-		value       float64
-		unit        string
+		reading string
+		value   float64
+		unit    string
 	}{
 		{"9.2 kg", 9.2, "kg"},
 		{"54,5 cm", 54.5, "cm"},
 		{"12 LB", 12, "lb"},
 		{"21 in", 21, "in"},
+		{"8 lb 6 oz", 134, "oz"},
+		{"2 ft 3.5 in", 27.5, "in"},
 	} {
 		value, unit, ok := parseGrowthReading(tc.reading)
 		if !ok || value != tc.value || unit != tc.unit {
 			t.Fatalf("parseGrowthReading(%q) = %v, %q, %v", tc.reading, value, unit, ok)
 		}
 	}
-	for _, reading := range []string{"", "9.2", "kg", "0 kg", "-3 kg", "9.2 oz", "9.2 kg extra", "abc kg", "1.2.3 kg"} {
+	for _, reading := range []string{"", "9.2", "kg", "0 kg", "-3 kg", "8 lb 16 oz", "2 ft 12 in", "8 kg 2 oz", "8 lb 2 in", "abc kg", "1.2.3 kg"} {
 		if _, _, ok := parseGrowthReading(reading); ok {
 			t.Fatalf("parseGrowthReading(%q) was accepted", reading)
 		}
@@ -53,14 +55,31 @@ func TestBuildGrowthSeries(t *testing.T) {
 		t.Fatalf("series delta: %+v, %+v", series.Latest, series.Previous)
 	}
 	mixed := buildGrowthSeries([]growthPoint{
-		{At: 100, Value: 54, Unit: "cm"},
-		{At: 200, Value: 21.3, Unit: "in"},
+		{At: 100, Value: 60.96, Unit: "cm"},
+		{At: 200, Value: 2, Unit: "ft"},
+		{At: 300, Value: 25, Unit: "in"},
 	}, "Height")
-	if mixed.Latest.Change != "" || mixed.Previous == nil {
-		t.Fatalf("mixed-unit delta: %+v", mixed.Latest)
+	if mixed.Latest.Change != "+1 in" || !strings.Contains(string(mixed.Chart), `points="10.0,62.0 160.0,62.0 310.0,10.0"`) {
+		t.Fatalf("mixed-unit series: %+v", mixed)
 	}
 	if got := growthDelta(-0.35, "kg"); got != "-0.35 kg" {
 		t.Fatalf("growthDelta: %q", got)
+	}
+	if got := growthDelta(125.375, "oz"); got != "+125.38 oz" {
+		t.Fatalf("growthDelta: %q", got)
+	}
+}
+
+func TestGrowthHistoryKeepsLatestPointsAndTotalCount(t *testing.T) {
+	var history growthHistory
+	for i := 1; i <= 2*growthChartLimit+3; i++ {
+		history.add(growthPoint{At: int64(i), Value: float64(i), Unit: "oz"})
+	}
+	series := history.series("Weight")
+	if len(history.recent) != growthChartLimit || series.Count != 123 ||
+		series.Latest.At != 123 || series.Previous.At != 122 ||
+		!strings.Contains(string(series.Chart), `trend across 60 measurements`) {
+		t.Fatalf("unexpected history: %+v", series)
 	}
 }
 
@@ -86,13 +105,13 @@ func TestGrowthMeasurementsOnCarePage(t *testing.T) {
 		return response
 	}
 	for _, tc := range []struct {
-		fields        url.Values
-		when, kind    string
-		reading       string
+		fields     url.Values
+		when, kind string
+		reading    string
 	}{
 		{url.Values{"measurement": {"weight"}, "weight_value": {"3,2"}, "weight_unit": {"kg"}}, "07:00", "Weight", "3.2 kg"},
 		{url.Values{"measurement": {"weight"}, "weight_value": {"3.5"}, "weight_unit": {"kg"}}, "07:30", "Weight", "3.5 kg"},
-		{url.Values{"measurement": {"height"}, "height_value": {"54"}, "height_unit": {"cm"}}, "08:00", "Height", "54 cm"},
+		{url.Values{"measurement": {"height"}, "height_value": {"1"}, "height_unit": {"ft"}, "height_extra": {"9.5"}}, "08:00", "Height", "1 ft 9.5 in"},
 	} {
 		saved := post(tc.fields, tc.when)
 		if saved.Code != http.StatusSeeOther {
@@ -114,7 +133,7 @@ func TestGrowthMeasurementsOnCarePage(t *testing.T) {
 	}
 	wrongUnit := post(url.Values{"measurement": {"weight"}, "weight_value": {"3"}, "weight_unit": {"cm"}}, "09:30")
 	if body := wrongUnit.Body.String(); wrongUnit.Code != http.StatusUnprocessableEntity ||
-		!strings.Contains(body, "Choose kg or lb for the weight unit.") {
+		!strings.Contains(body, "for the weight unit.") {
 		t.Fatalf("expected weight unit feedback: %s", body)
 	}
 
@@ -123,13 +142,13 @@ func TestGrowthMeasurementsOnCarePage(t *testing.T) {
 	body := review.Body.String()
 	if review.Code != http.StatusOK || !strings.Contains(body, `id="growth-heading"`) ||
 		!strings.Contains(body, "3.5 kg") || !strings.Contains(body, "0.3 kg since") ||
-		!strings.Contains(body, "54 cm") || !strings.Contains(body, "growth-chart") ||
+		!strings.Contains(body, "1 ft 9.5 in") || !strings.Contains(body, "growth-chart") ||
 		!strings.Contains(body, "2 measurements") || !strings.Contains(body, "1 measurement<") {
 		t.Fatalf("expected growth panel with latest values and delta: %s", body)
 	}
 	_, timeline, found := strings.Cut(body, `id="care-timeline-heading"`)
 	if !found || !strings.Contains(timeline, "Weight") || !strings.Contains(timeline, "3.5 kg") ||
-		!strings.Contains(timeline, "Height") || !strings.Contains(timeline, "54 cm") {
+		!strings.Contains(timeline, "Height") || !strings.Contains(timeline, "1 ft 9.5 in") {
 		t.Fatalf("expected measurements in the day timeline: %s", body)
 	}
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"embed"
 	"errors"
@@ -48,6 +49,7 @@ type page struct {
 	ItemUnavailable          bool
 	When                     string
 	FilterItem, FilterKind   string
+	Query                    string
 	From, Through            string
 	Previous, Next           string
 	PinReturn                string
@@ -60,6 +62,7 @@ type page struct {
 	CareDate                 time.Time
 	CarePrevious, CareNext   string
 	CareToday                bool
+	CanUndoCare, CareUndone  bool
 	SummaryTime              time.Time
 	Feeding                  feedingFields
 	Measurement              measurementFields
@@ -113,9 +116,6 @@ func newApp(db *store, location *time.Location) *app {
 		"iso":        func(epoch int64) string { return time.Unix(epoch, 0).UTC().Format(time.RFC3339) },
 		"ago":        activityAgo,
 		"duration":   careDuration,
-		"growthValue": func(value float64, unit string) string {
-			return strconv.FormatFloat(value, 'f', -1, 64) + " " + unit
-		},
 	})
 	return &app{db: db, location: location, template: template.Must(tmpl.ParseFS(assets, "web/page.html"))}
 }
@@ -126,6 +126,7 @@ func (a *app) routes() http.Handler {
 	if !a.hideChildren {
 		mux.HandleFunc("GET /quick-add", a.quickAdd)
 		mux.HandleFunc("POST /quick-add", a.saveEvent)
+		mux.HandleFunc("POST /quick-add/undo", a.undoCare)
 		mux.HandleFunc("GET /quick-add.js", func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFileFS(w, r, assets, "web/quick-add.js")
 		})
@@ -269,7 +270,8 @@ func (a *app) timeline(w http.ResponseWriter, r *http.Request) {
 	data := page{
 		View: "timeline", Title: "Household timeline",
 		FilterItem: query.Get("item"), FilterKind: strings.TrimSpace(query.Get("kind")),
-		From: query.Get("from"), Through: query.Get("through"),
+		Query: strings.TrimSpace(query.Get("q")),
+		From:  query.Get("from"), Through: query.Get("through"),
 	}
 	var err error
 	if id == 0 {
@@ -321,6 +323,23 @@ func (a *app) timeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.Events = events
+	if id == 0 && filter.Page == 1 && filter.ItemID == nil && filter.Kind == "" &&
+		filter.Query == "" && filter.From == nil && filter.Until == nil {
+		now := time.Now().In(a.location)
+		reminders, err := a.maintenanceStatuses(ctx, now)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		for _, reminder := range reminders {
+			if !reminder.Due.IsZero() && !reminder.Due.After(startOfDay(now).AddDate(0, 0, 14)) {
+				data.Reminders = append(data.Reminders, reminder)
+			}
+			if len(data.Reminders) == 5 {
+				break
+			}
+		}
+	}
 	if filter.Page > 1 {
 		data.Previous = pageURL(r.URL.Path, query, filter.Page-1)
 	}
@@ -331,7 +350,10 @@ func (a *app) timeline(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) filters(data page, pageText string) (eventFilter, error) {
-	filter := eventFilter{Kind: data.FilterKind, Page: 1}
+	filter := eventFilter{Kind: data.FilterKind, Query: data.Query, Page: 1}
+	if err := validateText("Search query", data.Query, 160, false); err != nil {
+		return filter, err
+	}
 	if data.Item.ID != 0 {
 		filter.ItemID = &data.Item.ID
 	} else if data.FilterItem != "" {
@@ -609,12 +631,15 @@ func (a *app) renderEventForm(w http.ResponseWriter, r *http.Request, status int
 	a.render(w, r, status, data)
 }
 
+const (
+	careUndoCookie = "hjem-care-undo"
+	careUndoTTL    = 10 * time.Minute
+)
+
 func (a *app) quickAdd(w http.ResponseWriter, r *http.Request) {
-	var data page
+	data := page{CareUndone: r.URL.Query().Get("undone") == "1", ItemSelection: rememberedCareChild(r)}
 	if query := r.URL.Query(); query.Has("child") {
 		data.ItemSelection, _ = strconv.ParseInt(query.Get("child"), 10, 64)
-	} else if cookie, err := r.Cookie(quickAddItemCookie); err == nil {
-		data.ItemSelection, _ = strconv.ParseInt(cookie.Value, 10, 64)
 	}
 	if id, err := strconv.ParseInt(r.URL.Query().Get("saved"), 10, 64); err == nil && id > 0 {
 		saved, err := a.db.getEvent(r.Context(), id)
@@ -623,8 +648,71 @@ func (a *app) quickAdd(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data.Event = saved
+		if token := careUndoToken(r); saved.ID != 0 && token != "" {
+			data.CanUndoCare, err = a.db.canUndoCare(r.Context(), id, token, time.Now().Unix())
+			if err != nil {
+				fail(w, err)
+				return
+			}
+		}
 	}
 	a.renderQuickAdd(w, r, http.StatusOK, data)
+}
+
+func rememberedCareChild(r *http.Request) int64 {
+	cookie, err := r.Cookie(quickAddItemCookie)
+	if err != nil {
+		return 0
+	}
+	id, _ := strconv.ParseInt(cookie.Value, 10, 64)
+	return id
+}
+
+func careUndoToken(r *http.Request) string {
+	cookie, err := r.Cookie(careUndoCookie)
+	if err != nil {
+		return ""
+	}
+	return cookie.Value
+}
+
+func setCareUndo(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: careUndoCookie, Value: token, Path: "/quick-add",
+		MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil,
+	})
+}
+
+func (a *app) undoCare(w http.ResponseWriter, r *http.Request) {
+	if !parseForm(w, r) {
+		return
+	}
+	selection := rememberedCareChild(r)
+	child, childErr := strconv.ParseInt(field(r, "child"), 10, 64)
+	if childErr == nil && child >= 0 {
+		selection = child
+	}
+	id, parseErr := strconv.ParseInt(field(r, "event"), 10, 64)
+	token := careUndoToken(r)
+	err := sql.ErrNoRows
+	if parseErr == nil && id > 0 && token != "" {
+		err = a.db.undoCareEvent(r.Context(), id, token, time.Now().Unix())
+	}
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		a.renderQuickAdd(w, r, http.StatusConflict, page{
+			ItemSelection: selection, Error: "This care log can no longer be undone. It may have changed, expired, or already been removed.",
+		})
+	case err != nil:
+		fail(w, err)
+	default:
+		setCareUndo(w, r, "", -1)
+		location := "/quick-add?undone=1"
+		if childErr == nil && child >= 0 {
+			location += "&child=" + strconv.FormatInt(child, 10)
+		}
+		http.Redirect(w, r, location, http.StatusSeeOther)
+	}
 }
 
 func (a *app) renderQuickAdd(w http.ResponseWriter, r *http.Request, status int, data page) {
@@ -763,14 +851,8 @@ func (f feedingFields) reading() (string, error) {
 	}
 }
 
-// measurementUnits lists the accepted units for each growth measurement kind.
-var measurementUnits = map[string][]string{
-	"weight": {"kg", "lb"},
-	"height": {"cm", "in"},
-}
-
 type measurementFields struct {
-	Kind, Value, Unit string
+	Kind, Value, Unit, Extra string
 }
 
 // reading validates a growth measurement and returns its event kind and reading text.
@@ -782,14 +864,39 @@ func (m measurementFields) reading() (string, string, error) {
 	if !slices.Contains(allowed, m.Unit) {
 		return "", "", validationError("Choose " + strings.Join(allowed, " or ") + " for the " + m.Kind + " unit.")
 	}
-	amount, err := strconv.ParseFloat(strings.ReplaceAll(m.Value, ",", "."), 64)
-	if len(m.Value) > 12 || err != nil || amount <= 0 || amount > 1000 || strings.ContainsFunc(m.Value, func(r rune) bool {
-		return (r < '0' || r > '9') && r != '.' && r != ','
-	}) {
+	amount, ok := measurementAmount(m.Value)
+	if !ok || (amount == 0 && m.Extra == "") {
 		return "", "", validationError("Enter a positive " + m.Kind + " value.")
 	}
+	reading := strconv.FormatFloat(amount, 'f', -1, 64) + " " + m.Unit
+	if m.Extra != "" {
+		minor := "oz"
+		if m.Unit == "ft" {
+			minor = "in"
+		}
+		if m.Unit != "lb" && m.Unit != "ft" {
+			return "", "", validationError("Extra ounces require pounds; extra inches require feet.")
+		}
+		extra, ok := measurementAmount(m.Extra)
+		if !ok || extra >= growthFactors[m.Unit] || amount != float64(int(amount)) {
+			return "", "", validationError("Enter whole " + m.Unit + " and fewer than " +
+				strconv.FormatFloat(growthFactors[m.Unit], 'f', 0, 64) + " " + minor + ".")
+		}
+		if amount == 0 && extra == 0 {
+			return "", "", validationError("Enter a positive " + m.Kind + " value.")
+		}
+		reading += " " + strconv.FormatFloat(extra, 'f', -1, 64) + " " + minor
+	}
 	label := strings.ToUpper(m.Kind[:1]) + m.Kind[1:]
-	return label, strconv.FormatFloat(amount, 'f', -1, 64) + " " + m.Unit, nil
+	return label, reading, nil
+}
+
+func measurementAmount(text string) (float64, bool) {
+	amount, err := strconv.ParseFloat(strings.ReplaceAll(text, ",", "."), 64)
+	return amount, len(text) <= 12 && err == nil && amount >= 0 && amount <= 1000 &&
+		!strings.ContainsFunc(text, func(r rune) bool {
+			return (r < '0' || r > '9') && r != '.' && r != ','
+		})
 }
 
 func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
@@ -830,7 +937,7 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 		}
 		if kind := field(r, "measurement"); kind != "" {
 			data.Measurement = measurementFields{
-				Kind: kind, Value: field(r, kind+"_value"), Unit: field(r, kind+"_unit"),
+				Kind: kind, Value: field(r, kind+"_value"), Unit: field(r, kind+"_unit"), Extra: field(r, kind+"_extra"),
 			}
 		}
 	}
@@ -877,7 +984,11 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 		}
 		draft.Kind, draft.Reading = kind, reading
 	}
-	savedID, err := a.recordEvent(ctx, draft, quickAdd)
+	var undoToken string
+	if quickAdd {
+		undoToken = rand.Text()
+	}
+	savedID, err := a.recordEvent(ctx, draft, undoToken, careUndoToken(r))
 	var invalid validationError
 	switch {
 	case errors.As(err, &invalid):
@@ -892,6 +1003,7 @@ func (a *app) saveEvent(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		fail(w, err)
 	case quickAdd:
+		setCareUndo(w, r, undoToken, int(careUndoTTL/time.Second))
 		http.SetCookie(w, &http.Cookie{
 			Name: quickAddItemCookie, Value: strconv.FormatInt(selection, 10), Path: "/quick-add",
 			MaxAge: 60 * 60 * 24 * 365, HttpOnly: true, SameSite: http.SameSiteLaxMode,
@@ -910,11 +1022,15 @@ type validationError string
 func (err validationError) Error() string { return string(err) }
 
 // recordEvent is the validation and persistence path for an event draft.
-func (a *app) recordEvent(ctx context.Context, draft event, childOnly bool) (int64, error) {
+func (a *app) recordEvent(ctx context.Context, draft event, undoToken, previousToken string) (int64, error) {
 	if err := validateEvent(draft); err != nil {
 		return 0, err
 	}
-	return a.db.saveEvent(ctx, draft, childOnly)
+	if undoToken != "" {
+		now := time.Now()
+		return a.db.saveCareEvent(ctx, draft, previousToken, undoToken, now.Unix(), now.Add(careUndoTTL).Unix())
+	}
+	return a.db.saveEvent(ctx, draft, false)
 }
 
 func validateEvent(draft event) error {

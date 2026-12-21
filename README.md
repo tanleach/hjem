@@ -57,7 +57,8 @@ networks and the public internet.
 3. On the item's timeline, tap a **Quick log** button to record one of its recent
    event types again with the current time.
 4. Use **Household only** for events that don't belong to a tracked item. Filter
-   the timeline by item, event type, or an inclusive date range.
+   the timeline by item, event type, or an inclusive date range. Search by
+   keyword in item names, event types, titles, notes, and readings.
 
 Items and events can be edited in the UI. Archiving an item keeps its history
 and prevents new events from being linked to it until it's restored. Permanent
@@ -78,6 +79,8 @@ Hjem calculates the due date from the newest matching event that has already
 happened, using the configured time zone. **Log completion** opens the normal
 event form with the item and event type filled in. For a job already done,
 enter when it happened. Reminders for archived items reappear when restored.
+The home page shows up to five overdue reminders or reminders due within the
+next two weeks, with shortcuts to log completion.
 
 ### Children
 
@@ -86,15 +89,17 @@ and change its type to **Child**. Changing the type keeps their timeline and
 past entries. Only active items with the **Child** type appear here.
 
 Choose a child and tap an activity to log it. Leave **Activity time** blank to
-use the current time. The **Today** panel shows the latest feed, diaper change,
+use the current time. Tap **Undo** on the latest save confirmation within ten
+minutes to remove an accidental entry that hasn't been edited. The **Today** panel shows the latest feed, diaper change,
 and sleep or wake entry, plus today's feed and diaper counts.
 Tap **Feeding** to log in one step, or open **Feeding details** to log a bottle
 with an optional amount or nursing with the side. Details appear in the care timeline.
-Open **Growth measurements** to log a weight or height with its unit; readings
-like `9.2 kg` or `54 cm` feed the **Growth** trend panel with the latest value,
-change since the previous measurement, and a simple chart. Measurements stay
-editable like any other entry, and unparseable or hand-edited readings are
-skipped by the chart. Use **Review date** or **Previous day** to see the full
+Open **Growth measurements** to log weight in pounds and ounces or height in
+feet and inches. You can also use ounces, inches, kilograms, or centimeters
+on their own. The **Growth** panel keeps the recorded units on the latest
+reading and converts measurements for the trend and change. Measurements stay
+editable like any other entry; readings the chart cannot parse are skipped.
+Use **Review date** or **Previous day** to see the full
 care timeline and totals for a past day. Sleep and awake durations show the
 portion within that day, including stretches that cross midnight.
 

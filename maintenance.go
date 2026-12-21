@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -67,20 +68,27 @@ func scheduleStatus(r maintenanceReminder, now time.Time) maintenanceStatus {
 }
 
 func (a *app) maintenance(w http.ResponseWriter, r *http.Request) {
-	now := time.Now().In(a.location)
-	values, err := a.db.maintenanceReminders(r.Context(), now.Unix())
+	reminders, err := a.maintenanceStatuses(r.Context(), time.Now().In(a.location))
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	data := page{View: "maintenance", Title: "Maintenance"}
-	for _, value := range values {
-		data.Reminders = append(data.Reminders, scheduleStatus(value, now))
+	a.render(w, r, http.StatusOK, page{View: "maintenance", Title: "Maintenance", Reminders: reminders})
+}
+
+func (a *app) maintenanceStatuses(ctx context.Context, now time.Time) ([]maintenanceStatus, error) {
+	values, err := a.db.maintenanceReminders(ctx, now.Unix())
+	if err != nil {
+		return nil, err
 	}
-	slices.SortStableFunc(data.Reminders, func(first, second maintenanceStatus) int {
+	reminders := make([]maintenanceStatus, 0, len(values))
+	for _, value := range values {
+		reminders = append(reminders, scheduleStatus(value, now))
+	}
+	slices.SortStableFunc(reminders, func(first, second maintenanceStatus) int {
 		return cmp.Or(cmp.Compare(first.order, second.order), first.Due.Compare(second.Due))
 	})
-	a.render(w, r, http.StatusOK, data)
+	return reminders, nil
 }
 
 func (a *app) maintenanceForm(w http.ResponseWriter, r *http.Request) {

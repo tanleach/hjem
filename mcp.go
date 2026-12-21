@@ -130,7 +130,7 @@ func (t mcpTools) findItems(ctx context.Context, input itemSearchInput) (itemSea
 }
 
 type timelineSearchInput struct {
-	Query   string `json:"query,omitempty" jsonschema:"Literal keyword or phrase in an item name, activity, title, or notes."`
+	Query   string `json:"query,omitempty" jsonschema:"Literal keyword or phrase in an item name, activity, title, notes, or reading."`
 	ItemID  *int64 `json:"item_id,omitempty" jsonschema:"Tracked item ID. Use 0 for household-only events or omit for all items."`
 	Kind    string `json:"kind,omitempty" jsonschema:"Exact event type."`
 	From    string `json:"from,omitempty" jsonschema:"First local date to include (YYYY-MM-DD)."`
@@ -343,7 +343,7 @@ type careSummaryResult struct {
 	AsOf           string            `json:"as_of"`
 	LastFeed       *mcpCareActivity  `json:"last_feed,omitempty"`
 	LastDiaper     *mcpCareActivity  `json:"last_diaper,omitempty"`
-	Measurements  []mcpCareActivity  `json:"measurements,omitempty"`
+	Measurements   []mcpCareActivity `json:"measurements,omitempty"`
 	FeedsToday     int               `json:"feeds_today"`
 	DiapersToday   int               `json:"diapers_today"`
 	SleepState     *mcpCareState     `json:"sleep_state,omitempty"`

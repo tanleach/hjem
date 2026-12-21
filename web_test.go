@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,153 @@ import (
 	"testing"
 	"time"
 )
+
+func TestUndoLatestCareLog(t *testing.T) {
+	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	child, err := db.saveItem(t.Context(), item{Name: "Sam", Kind: "Child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherChild, err := db.saveItem(t.Context(), item{Name: "Taylor", Kind: "Child"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newApp(db, time.UTC).routes()
+	request := func(method, path string, fields url.Values, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(fields.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for _, cookie := range cookies {
+			req.AddCookie(cookie)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	fields := url.Values{"item": {strconv.FormatInt(child, 10)}, "kind": {"Feeding"}}
+	first := request(http.MethodPost, "/quick-add", fields)
+	firstCookies := first.Result().Cookies()
+	last := request(http.MethodPost, "/quick-add", fields, firstCookies...)
+	if first.Code != http.StatusSeeOther || last.Code != http.StatusSeeOther {
+		t.Fatalf("care saves failed: %d, %d", first.Code, last.Code)
+	}
+	cookies := last.Result().Cookies()
+	location := last.Header().Get("Location")
+	saved := request(http.MethodGet, location, nil, cookies...)
+	if !strings.Contains(saved.Body.String(), `action="/quick-add/undo"`) {
+		t.Fatal("the latest save did not offer Undo")
+	}
+	firstID := strings.TrimPrefix(first.Header().Get("Location"), "/quick-add?saved=")
+	lastID := strings.TrimPrefix(location, "/quick-add?saved=")
+	for _, eventID := range []string{firstID, lastID} {
+		args := url.Values{"event": {eventID}}
+		got := request(http.MethodPost, "/quick-add/undo", args)
+		if got.Code != http.StatusConflict {
+			t.Fatalf("undo without a matching cookie returned %d", got.Code)
+		}
+	}
+	stale := request(http.MethodPost, "/quick-add/undo", url.Values{"event": {firstID}}, cookies...)
+	if stale.Code != http.StatusConflict {
+		t.Fatalf("undo of earlier event returned %d", stale.Code)
+	}
+	previous := request(http.MethodPost, "/quick-add/undo", url.Values{"event": {firstID}}, firstCookies...)
+	if previous.Code != http.StatusConflict {
+		t.Fatalf("replaced undo token returned %d", previous.Code)
+	}
+	undone := request(http.MethodPost, "/quick-add/undo", url.Values{"event": {lastID}}, cookies...)
+	if undone.Code != http.StatusSeeOther || undone.Header().Get("Location") != "/quick-add?undone=1" {
+		t.Fatalf("undo did not return to Children: %d %s", undone.Code, undone.Header().Get("Location"))
+	}
+	id, _ := strconv.ParseInt(lastID, 10, 64)
+	if _, err := db.getEvent(t.Context(), id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("undone event still present: %v", err)
+	}
+	id, _ = strconv.ParseInt(firstID, 10, 64)
+	if _, err := db.getEvent(t.Context(), id); err != nil {
+		t.Fatalf("earlier event was affected: %v", err)
+	}
+
+	for _, invalidation := range []string{"edit", "expiration"} {
+		t.Run(invalidation, func(t *testing.T) {
+			saved := request(http.MethodPost, "/quick-add", fields)
+			savedURL := saved.Header().Get("Location")
+			id, err := strconv.ParseInt(strings.TrimPrefix(savedURL, "/quick-add?saved="), 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if invalidation == "edit" {
+				edited := request(http.MethodPost, "/events/"+strconv.FormatInt(id, 10), url.Values{
+					"item": {strconv.FormatInt(otherChild, 10)}, "kind": {"Bath"}, "when": {"2025-01-02T12:00"},
+				})
+				if edited.Code != http.StatusSeeOther {
+					t.Fatalf("edit returned %d", edited.Code)
+				}
+			} else if _, err := db.ExecContext(t.Context(), `UPDATE care_undo SET expires_at = ? WHERE event_id = ?`, time.Now().Unix()-1, id); err != nil {
+				t.Fatal(err)
+			}
+			cookies := saved.Result().Cookies()
+			confirmation := request(http.MethodGet, savedURL, nil, cookies...)
+			if strings.Contains(confirmation.Body.String(), `action="/quick-add/undo"`) {
+				t.Fatal("invalid Undo still offered on reload")
+			}
+			selected := strconv.FormatInt(otherChild, 10)
+			rejected := request(http.MethodPost, "/quick-add/undo", url.Values{
+				"event": {strconv.FormatInt(id, 10)}, "child": {selected},
+			}, cookies...)
+			if rejected.Code != http.StatusConflict || !strings.Contains(rejected.Body.String(), `value="`+selected+`" selected>Taylor`) {
+				t.Fatalf("invalid Undo did not reject and preserve child selection: %d", rejected.Code)
+			}
+			if _, err := db.getEvent(t.Context(), id); err != nil {
+				t.Fatalf("invalid Undo removed the event: %v", err)
+			}
+		})
+	}
+}
+
+func TestTimelineKeywordSearch(t *testing.T) {
+	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i := 0; i <= pageSize; i++ {
+		if _, err := db.saveEvent(t.Context(), event{Kind: "Service", Title: "Match", Notes: "oil filter"}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.saveEvent(t.Context(), event{Kind: "Service", Title: "Unrelated entry"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.saveEvent(t.Context(), event{Kind: "Feeding", Title: "Bottle", Reading: "90 mL"}, false); err != nil {
+		t.Fatal(err)
+	}
+	handler := newApp(db, time.UTC).routes()
+	for _, tc := range []struct {
+		path, pagination string
+		count            int
+	}{
+		{"/?kind=Service&q=OIL+FILTER", "Older events", pageSize},
+		{"/?kind=Service&q=OIL+FILTER&page=2", "Newer events", 1},
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		body := html.UnescapeString(response.Body.String())
+		if response.Code != http.StatusOK || strings.Count(body, "<strong>Match</strong>") != tc.count ||
+			strings.Contains(body, "Unrelated entry") || !strings.Contains(body, tc.pagination) ||
+			!strings.Contains(body, "q=OIL+FILTER") {
+			t.Fatalf("unexpected search results at %s (status %d)", tc.path, response.Code)
+		}
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/?q=90+ml", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "90 mL") ||
+		strings.Contains(response.Body.String(), "Unrelated entry") {
+		t.Fatalf("unexpected search results for reading (status %d)", response.Code)
+	}
+}
 
 func TestChildrenTabCanBeDisabled(t *testing.T) {
 	db, err := openStore(filepath.Join(t.TempDir(), "hjem.db"))
@@ -95,10 +243,16 @@ func TestQuickAddRepeatLogging(t *testing.T) {
 			t.Fatalf("quick add: status %d, location %q", post.Code, location)
 		}
 		cookies := post.Result().Cookies()
-		if len(cookies) != 1 || cookies[0].Value != itemID || cookies[0].MaxAge <= 0 {
+		remembered = nil
+		for _, cookie := range cookies {
+			if cookie.Name == quickAddItemCookie {
+				remembered = cookie
+				break
+			}
+		}
+		if remembered == nil || remembered.Value != itemID || remembered.MaxAge <= 0 {
 			t.Fatalf("expected persistent selected item cookie, got %v", cookies)
 		}
-		remembered = cookies[0]
 		eventID, err := strconv.ParseInt(strings.TrimPrefix(location, "/quick-add?saved="), 10, 64)
 		if err != nil {
 			t.Fatal(err)

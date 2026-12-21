@@ -103,7 +103,7 @@ type eventFilter struct {
 
 const pageSize = 50
 const childItemKind = "Child"
-const schemaVersion = 5
+const schemaVersion = 6
 
 func connect(path, mode string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
@@ -203,6 +203,22 @@ func migrate(db *sql.DB) error {
 				UNIQUE (item_id, kind)
 			);
 			PRAGMA user_version = 5;`); err != nil {
+			return err
+		}
+		fallthrough
+	case 5:
+		if _, err := tx.Exec(`
+			CREATE TABLE care_undo (
+				event_id INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+				token TEXT NOT NULL UNIQUE,
+				expires_at INTEGER NOT NULL
+			);
+			CREATE TRIGGER care_undo_invalidate_on_edit
+			AFTER UPDATE ON events
+			BEGIN
+				DELETE FROM care_undo WHERE event_id = OLD.id;
+			END;
+			PRAGMA user_version = 6;`); err != nil {
 			return err
 		}
 	case schemaVersion:
@@ -522,9 +538,10 @@ func (db *store) events(ctx context.Context, filter eventFilter) ([]event, bool,
 			instr(lower(COALESCE(i.name, '')), lower(?)) > 0 OR
 			instr(lower(e.kind), lower(?)) > 0 OR
 			instr(lower(e.title), lower(?)) > 0 OR
-			instr(lower(e.notes), lower(?)) > 0
+			instr(lower(e.notes), lower(?)) > 0 OR
+			instr(lower(e.reading), lower(?)) > 0
 		)`)
-		args = append(args, filter.Query, filter.Query, filter.Query, filter.Query)
+		args = append(args, filter.Query, filter.Query, filter.Query, filter.Query, filter.Query)
 	}
 	if filter.From != nil {
 		clauses = append(clauses, "e.occurred_at >= ?")
@@ -671,6 +688,39 @@ func insertEvent(ctx context.Context, db sqlExecutor, value event, childOnly boo
 
 func (db *store) deleteEvent(ctx context.Context, id int64) error {
 	return changed(db.ExecContext(ctx, `DELETE FROM events WHERE id = ?`, id))
+}
+
+func (db *store) saveCareEvent(ctx context.Context, value event, previousToken, token string, now, expiresAt int64) (int64, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	id, err := insertEvent(ctx, tx, value, true)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM care_undo WHERE expires_at <= ? OR token = ?`, now, previousToken); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO care_undo (event_id, token, expires_at) VALUES (?, ?, ?)`, id, token, expiresAt); err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+func (db *store) canUndoCare(ctx context.Context, id int64, token string, now int64) (bool, error) {
+	var allowed bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM care_undo WHERE event_id = ? AND token = ? AND expires_at > ?
+	)`, id, token, now).Scan(&allowed)
+	return allowed, err
+}
+
+func (db *store) undoCareEvent(ctx context.Context, id int64, token string, now int64) error {
+	return changed(db.ExecContext(ctx, `DELETE FROM events WHERE id = ? AND id IN (
+		SELECT event_id FROM care_undo WHERE token = ? AND expires_at > ?
+	)`, id, token, now))
 }
 
 func changed(result sql.Result, err error) error {
